@@ -784,19 +784,45 @@ function renderAiBrainUI(state) {
   const misBox = document.getElementById("learnedMistakesListBox");
   if (misBox) {
     const list = Array.isArray(state.mistakes) ? state.mistakes : [];
-    misBox.innerHTML = list.length
-      ? list
-          .map(
-            (m) => `
-            <div class="brain-item">
-              <div><strong>[${escapeHtml(m.category)} • Sev ${m.severity}/5 • x${m.occurrences}]</strong> ${escapeHtml(m.symptom)}</div>
-              <div style="color:#fda4af;font-size:0.71rem;">❌ Hindari: ${escapeHtml(m.bad_pattern)}</div>
-              <div style="color:#6ee7b7;font-size:0.71rem;">✅ Aturan: ${escapeHtml(m.corrective_rule)}</div>
-            </div>`
-          )
-          .join("")
-      : `<div class="field-hint">Belum ada catatan cacat/aneh tersimpan. Tandai scene 👎 Aneh atau jalankan Auto-Critic agar AI belajar otomatis.</div>`;
+    const localNotes = getCinemaStyleMemory().filter((m) => m.priority || /^Hindari pola aneh/i.test(m.lesson));
+    const remoteHtml = list
+      .map(
+        (m) => `
+        <div class="brain-item">
+          <div><strong>[${escapeHtml(m.category)} • Sev ${m.severity}/5 • x${m.occurrences}]</strong> ${escapeHtml(m.symptom)}</div>
+          <div style="color:#fda4af;font-size:0.71rem;">❌ Hindari: ${escapeHtml(m.bad_pattern)}</div>
+          <div style="color:#6ee7b7;font-size:0.71rem;">✅ Aturan: ${escapeHtml(m.corrective_rule)}</div>
+        </div>`
+      )
+      .join("");
+    const localHtml = localNotes
+      .map(
+        (m, i) => `
+        <div class="brain-item" style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+          <div>
+            <div><strong>[Komen User Lokal]</strong> ${escapeHtml(m.lesson)}</div>
+            <div style="color:#fde68a;font-size:0.7rem;">⚡ Aktif otomatis di prompt Anime 2D &amp; negative prompt ComfyUI LoRA</div>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm remove-local-lesson-btn" data-lesson-idx="${i}" title="Hapus catatan lokal ini">✕</button>
+        </div>`
+      )
+      .join("");
+    const combined = remoteHtml + localHtml;
+    misBox.innerHTML = combined
+      ? combined
+      : `<div class="field-hint">Belum ada catatan cacat/aneh tersimpan. Tulis di kotak <strong>Komen Hasil Aneh (Keseluruhan Video)</strong> di bawah preview atau jalankan Auto-Critic agar AI belajar otomatis.</div>`;
+    misBox.querySelectorAll(".remove-local-lesson-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.lessonIdx);
+        const target = localNotes[idx];
+        if (target?.lesson) {
+          removeCinemaStyleLesson(target.lesson);
+          renderAiBrainUI(directorBrainState || state);
+        }
+      });
+    });
   }
+  updateGlobalFeedbackMemoryBadge();
 
   const vtBox = document.getElementById("vtRefListBox");
   if (vtBox) {
@@ -1304,11 +1330,16 @@ function getCinemaStyleMemory() {
   }
 }
 
-function saveCinemaStyleLesson(lesson, score) {
+function saveCinemaStyleLesson(lesson, score, { priority = false } = {}) {
   if (!lesson) return;
   try {
     const list = getCinemaStyleMemory();
-    list.unshift({ lesson: String(lesson).slice(0, 180), score: Number(score) || 80, ts: Date.now() });
+    list.unshift({
+      lesson: String(lesson).slice(0, 180),
+      score: Number(score) || (priority ? 99 : 80),
+      priority: Boolean(priority),
+      ts: Date.now()
+    });
     const dedup = [];
     const seen = new Set();
     for (const item of list) {
@@ -1316,10 +1347,43 @@ function saveCinemaStyleLesson(lesson, score) {
         seen.add(item.lesson);
         dedup.push(item);
       }
-      if (dedup.length >= 12) break;
+      if (dedup.length >= 16) break;
     }
     localStorage.setItem("maou_cinema_style_memory", JSON.stringify(dedup));
   } catch {}
+  updateGlobalFeedbackMemoryBadge();
+}
+
+function removeCinemaStyleLesson(lessonText) {
+  if (!lessonText) return;
+  try {
+    const next = getCinemaStyleMemory().filter((item) => item.lesson !== lessonText);
+    localStorage.setItem("maou_cinema_style_memory", JSON.stringify(next));
+  } catch {}
+  updateGlobalFeedbackMemoryBadge();
+}
+
+function getTopStyleMemoryHints(limit = 5) {
+  const list = getCinemaStyleMemory();
+  const prioritized = list.filter((m) => m.priority || /^Hindari pola aneh/i.test(m.lesson));
+  const others = list
+    .filter((m) => !prioritized.includes(m))
+    .sort((a, b) => (b.score || 0) - (a.score || 0));
+  return [...prioritized, ...others].slice(0, limit).map((m) => m.lesson);
+}
+
+function updateGlobalFeedbackMemoryBadge() {
+  const badge = document.getElementById("globalFeedbackMemoryBadge");
+  if (!badge) return;
+  const localWeirdCount = getCinemaStyleMemory().filter(
+    (m) => m.priority || /^Hindari pola aneh/i.test(m.lesson)
+  ).length;
+  const remoteMistakesCount = Array.isArray(directorBrainState?.mistakes)
+    ? directorBrainState.mistakes.length
+    : 0;
+  const total = localWeirdCount + remoteMistakesCount;
+  const pbVer = directorBrainState?.playbook?.version || 1;
+  badge.textContent = total > 0 ? `🛡️ ${total} aturan anti-aneh • v${pbVer}` : `🛡️ Playbook v${pbVer}`;
 }
 
 async function renderScenesWithAnimeMappa(singleIdx = null) {
@@ -1339,10 +1403,7 @@ async function renderScenesWithAnimeMappa(singleIdx = null) {
   }
 
   try {
-    const styleMemoryHints = getCinemaStyleMemory()
-      .sort((a, b) => (b.score || 0) - (a.score || 0))
-      .slice(0, 4)
-      .map((m) => m.lesson);
+    const styleMemoryHints = getTopStyleMemoryHints(5);
 
     const resp = await fetch("/api/anime-render", {
       method: "POST",
@@ -1440,72 +1501,139 @@ async function renderScenesForActiveMode(singleIdx = null) {
   return { ok: true };
 }
 
-async function submitSceneFeedback(idx, rating, btnEl) {
-  const sc = currentScript?.scenes?.[idx];
-  if (!sc) return;
-  const note = String(sc.userFeedbackNote || "").trim();
+function setGlobalFeedbackStatus(msg, variant = "ok") {
+  const el = document.getElementById("globalFeedbackStatus");
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.remove("hidden", "warn", "error");
+  if (variant === "warn" || variant === "error") el.classList.add(variant);
+}
+
+async function submitGlobalVideoFeedback(rating, btnEl) {
+  const noteInput = document.getElementById("globalFeedbackNoteInput");
+  const tagEls = Array.from(document.querySelectorAll("#globalFeedbackTags .feedback-tag-chip.active"));
+  const issueTags = tagEls.map((el) => String(el.dataset.tag || "").trim()).filter(Boolean);
+  const rawNote = String(noteInput?.value || "").trim();
+
+  if (rating === "weird" && !rawNote && !issueTags.length) {
+    setGlobalFeedbackStatus("Tulis komentar aneh atau klik minimal 1 tag gejala dulu.", "warn");
+    noteInput?.focus();
+    return;
+  }
+
+  const combinedText = [issueTags.length ? `[${issueTags.join(", ")}]` : "", rawNote]
+    .filter(Boolean)
+    .join(" ")
+    .trim();
+
+  const origLabel = btnEl ? btnEl.textContent : "";
   if (btnEl) {
     btnEl.disabled = true;
-    btnEl.textContent = rating === "weird" ? "🧬..." : "⏳";
+    btnEl.textContent = rating === "weird" ? "🧬 Menyimpan..." : "⏳...";
+  }
+
+  // Always save weird-generation comment to local priority memory immediately so next generate uses it even offline/without PIN
+  if (rating === "weird" && combinedText) {
+    saveCinemaStyleLesson(`Hindari pola aneh: ${combinedText}`, 99, { priority: true });
   }
 
   let previewDataUrl = "";
   try {
-    renderCompositeFrame({
-      sceneIndex: idx,
-      tSec: performance.now() / 1000,
-      sceneElapsedSec: 1.4,
-      sceneDurationSec: sceneAudioBuffers.get(idx)?.buffer?.duration || 4.6
-    });
-    previewDataUrl = canvas.toDataURL("image/jpeg", 0.65);
+    if (canvas && currentScript?.scenes?.length) {
+      const idx = Math.max(0, Math.min(activeSceneIndex || 0, currentScript.scenes.length - 1));
+      renderCompositeFrame({
+        sceneIndex: idx,
+        tSec: performance.now() / 1000,
+        sceneElapsedSec: 1.4,
+        sceneDurationSec: sceneAudioBuffers.get(idx)?.buffer?.duration || 4.6
+      });
+      previewDataUrl = canvas.toDataURL("image/jpeg", 0.6);
+    }
   } catch {}
 
   try {
     const keys = getLocalKeys();
-    const abp = sc.animeBlueprint || {};
+    const scenesSummary = (currentScript?.scenes || [])
+      .slice(0, 6)
+      .map((s, i) => `S${i + 1}:${String(s.componentLabel || s.phase || "").slice(0, 32)}`)
+      .join(" | ");
     const resp = await fetch("/api/director/feedback", {
       method: "POST",
       headers: buildDirectorHeaders(),
       body: JSON.stringify({
-        runId: currentScript.runId || null,
-        topic: currentScript.topic || currentScript.title || "",
-        sceneIndex: idx,
-        sceneType: abp.enableAlternatingCutaway && idx % 2 === 1 ? "cutaway" : "host",
-        promptUsed: abp.haikeiPrompt || abp.cutawayPrompt || sc.plainNarration || sc.narration || "",
+        runId: currentScript?.runId || null,
+        topic: currentScript?.topic || currentScript?.title || topicInput?.value?.trim() || "Video MaouEdu",
+        scope: "video",
+        issueTags,
+        sceneIndex: 0,
+        sceneType: "host",
+        promptUsed: scenesSummary || `Render mode: ${getSelectedRenderMode()}`,
         motionConfig: {
-          cameraMotion2d: abp.cameraMotion2d,
-          characterPose: abp.characterPose,
-          satsueiGrade: abp.satsueiGrade
+          renderMode: getSelectedRenderMode(),
+          totalScenes: currentScript?.scenes?.length || 0,
+          feedbackScope: "video"
         },
-        criticScore: sc.criticScore10 ?? null,
-        criticDefects: sc.criticDefects || [],
-        retryCount: sc.criticRetries || 0,
         userRating: rating,
-        userNote: note,
+        userNote: rawNote,
         previewDataUrl,
         geminiApiKey: keys.geminiApiKey
       })
     });
-    const data = await resp.json();
-    if (!resp.ok || data.error) throw new Error(data.error || "Gagal menyimpan feedback.");
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || data.error) {
+      if (rating === "weird") {
+        setGlobalFeedbackStatus(
+          `✅ Disimpan ke Memori Lokal Anti-Aneh (otomatis dipakai di generate berikutnya). Sync AI Brain server dilewati: ${data.error || `HTTP ${resp.status}`}`,
+          "warn"
+        );
+        if (noteInput) noteInput.value = "";
+        tagEls.forEach((el) => el.classList.remove("active"));
+        if (directorBrainState) renderAiBrainUI(directorBrainState);
+        return;
+      }
+      throw new Error(data.error || `HTTP ${resp.status}`);
+    }
 
-    if (data.runId) currentScript.runId = data.runId;
-    sc.userRating = rating;
-    renderSceneList();
+    if (data.runId && currentScript) currentScript.runId = data.runId;
+    if (rating === "weird") {
+      if (noteInput) noteInput.value = "";
+      tagEls.forEach((el) => el.classList.remove("active"));
+    }
 
     if (data.evolved && data.playbook) {
       await fetchDirectorBrain();
+      setGlobalFeedbackStatus(
+        `✅ Komen keseluruhan video disimpan & AI Brain upgrade → Playbook v${data.playbook.version}! Otomatis diterapkan di generate berikutnya.`
+      );
       if (criticResultBox) {
         criticResultBox.classList.remove("hidden");
         criticResultBox.innerHTML = `<div>🧬 <strong>AI Brain Self-Upgraded → Playbook v${data.playbook.version}!</strong> (${escapeHtml(data.playbook.changelog || "")})</div>`;
       }
-    } else if (data.localOnly && rating === "weird" && note) {
-      saveCinemaStyleLesson(`Hindari pola aneh: ${note}`, 65);
+    } else if (rating === "weird") {
+      if (directorBrainState) renderAiBrainUI(directorBrainState);
+      setGlobalFeedbackStatus(
+        "✅ Komen keseluruhan video disimpan ke Memori Anti-Aneh! Otomatis dipakai untuk mencegah hasil aneh di generate berikutnya."
+      );
+    } else {
+      setGlobalFeedbackStatus("👍 Feedback positif keseluruhan video tersimpan!");
     }
   } catch (err) {
-    alert(`Feedback gagal: ${err.message}`);
+    if (rating === "weird") {
+      setGlobalFeedbackStatus(
+        `✅ Disimpan ke Memori Lokal Anti-Aneh. Sync server gagal (${err.message}).`,
+        "warn"
+      );
+      if (noteInput) noteInput.value = "";
+      tagEls.forEach((el) => el.classList.remove("active"));
+      if (directorBrainState) renderAiBrainUI(directorBrainState);
+    } else {
+      setGlobalFeedbackStatus(`⚠️ Gagal mengirim feedback: ${err.message}`, "error");
+    }
   } finally {
-    if (btnEl) btnEl.disabled = false;
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = origLabel || (rating === "weird" ? "👎 Aneh" : "👍 Bagus");
+    }
   }
 }
 
@@ -1791,7 +1919,8 @@ async function runComfyLoraClipForScene(targetIdx, { silent = false } = {}) {
       loraName: keys.comfyLora,
       loraStrength: keys.comfyLoraStrength,
       motionLoraName: keys.comfyMotionLora,
-      useCharacterLock: keys.comfyCharLock
+      useCharacterLock: keys.comfyCharLock,
+      styleMemoryHints: getTopStyleMemoryHints(4)
     })
   });
   const startData = await startResp.json();
@@ -1974,11 +2103,6 @@ function renderSceneList() {
           <button class="btn btn-secondary btn-sm play-single-btn" data-idx="${index}">🔊 Tes</button>
         </div>
       </div>
-      <div class="scene-feedback-bar">
-        <button type="button" class="btn btn-secondary btn-sm btn-rate-good ${scene.userRating === "good" ? "rated" : ""}" data-idx="${index}" title="Bagus / Keren">👍</button>
-        <button type="button" class="btn btn-secondary btn-sm btn-rate-weird ${scene.userRating === "weird" ? "rated" : ""}" data-idx="${index}" title="Tandai aneh agar AI otomatis belajar & upgrade Playbook">👎 Aneh</button>
-        <input type="text" class="scene-feedback-note" data-idx="${index}" value="${escapeHtml(scene.userFeedbackNote || "")}" placeholder="Catatan kalau aneh (opsional)..." />
-      </div>
     `;
 
     card.addEventListener("click", (e) => {
@@ -2045,24 +2169,6 @@ function renderSceneList() {
       btn.disabled = true;
       btn.textContent = "⏳...";
       await runGeminiVisualCritic(idx);
-    });
-  });
-
-  document.querySelectorAll(".scene-feedback-note").forEach((inp) => {
-    inp.addEventListener("input", (e) => {
-      const idx = Number(e.target.dataset.idx);
-      if (currentScript?.scenes?.[idx]) {
-        currentScript.scenes[idx].userFeedbackNote = e.target.value;
-      }
-    });
-  });
-
-  document.querySelectorAll(".btn-rate-good, .btn-rate-weird").forEach((btn) => {
-    btn.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      const idx = Number(btn.dataset.idx);
-      const rating = btn.classList.contains("btn-rate-weird") ? "weird" : "good";
-      await submitSceneFeedback(idx, rating, btn);
     });
   });
 
@@ -4773,4 +4879,33 @@ document.getElementById("rollbackBrainBtn")?.addEventListener("click", async () 
   }
 });
 
+document.querySelectorAll("#globalFeedbackTags .feedback-tag-chip").forEach((chip) => {
+  chip.addEventListener("click", () => {
+    chip.classList.toggle("active");
+  });
+});
+
+document.getElementById("globalRateWeirdBtn")?.addEventListener("click", async (e) => {
+  await submitGlobalVideoFeedback("weird", e.currentTarget);
+});
+
+document.getElementById("globalRateGoodBtn")?.addEventListener("click", async (e) => {
+  await submitGlobalVideoFeedback("good", e.currentTarget);
+});
+
+document.getElementById("globalFeedbackNoteInput")?.addEventListener("keydown", async (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+    e.preventDefault();
+    const btn = document.getElementById("globalRateWeirdBtn");
+    await submitGlobalVideoFeedback("weird", btn);
+  }
+});
+
+document.getElementById("globalFeedbackMemoryBadge")?.addEventListener("click", async () => {
+  const modal = document.getElementById("aiBrainModal");
+  if (modal) modal.classList.remove("hidden");
+  await fetchDirectorBrain();
+});
+
+updateGlobalFeedbackMemoryBadge();
 initStudio();

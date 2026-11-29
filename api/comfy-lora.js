@@ -108,7 +108,8 @@ export async function POST(request) {
         loraName: body?.loraName || "auto",
         loraStrength: body?.loraStrength ?? 0.72,
         motionLoraName: body?.motionLoraName || "auto",
-        useCharacterLock: body?.useCharacterLock !== false
+        useCharacterLock: body?.useCharacterLock !== false,
+        styleMemoryHints: Array.isArray(body?.styleMemoryHints) ? body.styleMemoryHints : []
       });
       return Response.json(started, { headers: corsHeaders() });
     }

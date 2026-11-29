@@ -296,6 +296,34 @@
         <button class="btn btn-secondary btn-sm" id="addSceneBtn">+ Scene</button>
       </div>
 
+      <!-- Global Whole-Video Feedback / Komen Hasil Aneh (Bukan Per-Scene) -->
+      <div class="global-feedback-box" id="globalFeedbackBox">
+        <div class="global-feedback-header">
+          <strong class="global-feedback-title">💬 Komen Hasil Aneh (Keseluruhan Video)</strong>
+          <button type="button" class="badge badge-outline global-feedback-mem-btn" id="globalFeedbackMemoryBadge" title="Klik untuk melihat daftar Memori Anti-Aneh di AI Brain">🛡️ 0 aturan aktif</button>
+        </div>
+        <div class="feedback-tag-row" id="globalFeedbackTags" aria-label="Pilih gejala aneh (opsional)">
+          <button type="button" class="feedback-tag-chip" data-tag="Karakter berubah">🎭 Karakter berubah</button>
+          <button type="button" class="feedback-tag-chip" data-tag="Gerakan aneh">🌀 Gerakan aneh</button>
+          <button type="button" class="feedback-tag-chip" data-tag="Anatomi/wajah cacat">🖐️ Anatomi/wajah</button>
+          <button type="button" class="feedback-tag-chip" data-tag="Teks/layout nabrak">📝 Teks nabrak</button>
+          <button type="button" class="feedback-tag-chip" data-tag="Gaya/warna tidak nyambung">🎨 Style beda</button>
+          <button type="button" class="feedback-tag-chip" data-tag="Pacing/suara aneh">⏱️ Pacing/suara</button>
+        </div>
+        <div class="global-feedback-input-row">
+          <textarea
+            id="globalFeedbackNoteInput"
+            rows="3"
+            placeholder="Tulis yang aneh di hasil generate (cth: karakter berubah jadi chibi, gerakan patah, background kepotong)..."
+          ></textarea>
+          <div class="global-feedback-actions">
+            <button type="button" class="btn btn-crimson btn-sm" id="globalRateWeirdBtn" title="Simpan komen aneh keseluruhan video & upgrade AI Brain otomatis (Ctrl+Enter)">👎 Aneh</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="globalRateGoodBtn" title="Tandai hasil video keseluruhan sudah bagus">👍 Bagus</button>
+          </div>
+        </div>
+        <div id="globalFeedbackStatus" class="global-feedback-status hidden"></div>
+      </div>
+
       <div id="sceneListContainer" class="scene-list"></div>
     </section>
   </main>

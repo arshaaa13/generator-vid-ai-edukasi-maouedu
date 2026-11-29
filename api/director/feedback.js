@@ -11,6 +11,8 @@ export async function POST(request) {
     const result = await recordSceneFeedback({
       runId: body?.runId || null,
       topic: body?.topic || "",
+      scope: body?.scope || "scene",
+      issueTags: Array.isArray(body?.issueTags) ? body.issueTags : [],
       sceneIndex: body?.sceneIndex ?? 0,
       sceneType: body?.sceneType || "host",
       promptUsed: body?.promptUsed || "",

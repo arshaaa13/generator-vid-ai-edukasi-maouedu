@@ -229,7 +229,8 @@ const server = http.createServer(async (req, res) => {
               loraName: body?.loraName || "auto",
               loraStrength: body?.loraStrength ?? 0.72,
               motionLoraName: body?.motionLoraName || "auto",
-              useCharacterLock: body?.useCharacterLock !== false
+              useCharacterLock: body?.useCharacterLock !== false,
+              styleMemoryHints: Array.isArray(body?.styleMemoryHints) ? body.styleMemoryHints : []
             })
           );
         }
@@ -421,6 +422,8 @@ const server = http.createServer(async (req, res) => {
       const result = await recordSceneFeedback({
         runId: body?.runId || null,
         topic: body?.topic || "",
+        scope: body?.scope || "scene",
+        issueTags: Array.isArray(body?.issueTags) ? body.issueTags : [],
         sceneIndex: body?.sceneIndex ?? 0,
         sceneType: body?.sceneType || "host",
         promptUsed: body?.promptUsed || "",
