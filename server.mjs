@@ -65,7 +65,7 @@ for (const envFile of [".env.local", ".env"]) {
     const lines = await fsp.readFile(envPath, "utf-8");
     for (const line of lines.split(/\r?\n/)) {
       const m = line.match(/^\s*([A-Za-z0-9_]+)\s*=\s*(.*)\s*$/);
-      if (m && !process.env[m[1]]) {
+      if (m && process.env[m[1]] === undefined) {
         process.env[m[1]] = m[2].replace(/^['"]|['"]$/g, "");
       }
     }
@@ -521,7 +521,7 @@ const server = http.createServer(async (req, res) => {
     }
   } catch (err) {
     console.error("Local server error:", err);
-    sendJson(res, 500, { error: err.message || "Internal server error" });
+    sendJson(res, 500, { ok: false, error: err.message || "Internal server error" });
   }
 });
 
