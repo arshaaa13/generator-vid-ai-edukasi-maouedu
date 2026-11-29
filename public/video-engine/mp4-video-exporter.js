@@ -175,8 +175,8 @@ export async function exportDeterministicMp4Video({
     const activeSpan = spans.find((sp) => tSec < sp.endSec) || spans[spans.length - 1];
     const sceneElapsedSec = Math.max(0, tSec - activeSpan.startSec);
 
-    // Draw frame synchronously via studio renderer callback
-    renderAtTime({
+    // Draw frame synchronously or await video clip seek callback
+    await renderAtTime({
       sceneIndex: activeSpan.sceneIndex,
       tSec,
       sceneElapsedSec,

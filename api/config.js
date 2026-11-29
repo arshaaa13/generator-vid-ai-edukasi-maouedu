@@ -3,9 +3,18 @@ import { getStyleAnchorsStatus } from "../lib/video-ai/mappa-asset-generator.js"
 import { isVeoHeroEnabled } from "../lib/video-ai/veo-hero-adapter.js";
 import { getTrainedVoiceProfile } from "../lib/voice-ai/gemini-tts-engine.js";
 import { getBuiltinGeminiCatalog } from "../lib/video-ai/gemini-models.js";
+import { computeQuotaSnapshot, loadWorkerRegistry } from "../lib/video-ai/comfyui-lora-adapter.js";
+import { collectSumopodKeys } from "../lib/video-ai/sumopod-client.js";
+import { getTrainedScriptSummary } from "../lib/video-ai/script-trainer.js";
 
 export async function GET() {
   try {
+    const workerState = await loadWorkerRegistry();
+    const lastHbMs = Date.parse(workerState.lastHeartbeatAt || "");
+    const recentlyAlive = Boolean(
+      workerState.tunnelUrl && Number.isFinite(lastHbMs) && Date.now() - lastHbMs < 150000
+    );
+    const hasSumopodEnvKey = collectSumopodKeys().length > 0;
     return Response.json({
       elevenlabsVoiceId: process.env.ELEVENLABS_VOICE_ID || CHARACTER_BIBLE.defaultVoiceId,
       defaultVoiceProvider: CHARACTER_BIBLE.defaultVoiceProvider || "gemini_free",
@@ -14,7 +23,17 @@ export async function GET() {
       geminiCatalog: getBuiltinGeminiCatalog(),
       hasElevenlabsEnvKey: Boolean(process.env.ELEVENLABS_API_KEY),
       hasGeminiEnvKey: Boolean(process.env.GEMINI_API_KEY),
+      hasSumopodEnvKey,
+      defaultSumopodModel: process.env.SUMOPOD_MODEL || "deepseek-v4.1-flash-1017",
+      defaultAiProvider: process.env.DEFAULT_AI_PROVIDER || (hasSumopodEnvKey ? "auto" : "auto"),
+      trainedScriptSummary: getTrainedScriptSummary(),
       enableVeoHeroShots: isVeoHeroEnabled(),
+      gpuWorker: {
+        ...computeQuotaSnapshot(workerState, { online: recentlyAlive }),
+        checkpoints: workerState.availableCheckpoints || [],
+        loras: workerState.availableLoras || [],
+        motionLoras: workerState.availableMotionLoras || []
+      },
       styleAnchors: getStyleAnchorsStatus(),
       character: CHARACTER_BIBLE
     });

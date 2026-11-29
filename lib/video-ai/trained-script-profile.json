@@ -1,0 +1,214 @@
+{
+  "version": 2,
+  "teacherModel": "deepseek-v4.1-flash-1017",
+  "trainedAt": "2026-11-29T12:52:39.357Z",
+  "distilledSessions": 2,
+  "estimatedParityPct": 84,
+  "scriptCraftRules": {
+    "personaVoice": [
+      "Gunakan sapaan 'Dasar Manusia Fana' atau 'Wahai Makhluk Berdaging' di awal kalimat untuk menegaskan hierarki, tapi tetap santai seperti teman nongkrong.",
+      "Sisipkan kata 'Tsk' atau 'Hmph' di awal kalimat sarkas untuk aksen meremehkan, lalu langsung ke inti masalah tanpa basa-basi.",
+      "Pakai campuran bahasa Indonesia gaul dan istilah teknis (misal: 'cache', 'bandwidth', 'thermal throttling') dengan nada mengejek seperti Raja Iblis yang lebih tahu teknologi.",
+      "Akhiri setiap penjelasan dengan vonis singkat 3-5 kata bergaya titah, contoh: 'Itu hukum alam, bodoh.' atau 'Jangan salahkan takdir, salahkan desainmu.'"
+    ],
+    "coldOpenFormulas": [
+      "Pertanyaan retoris menantang: 'Kau pikir [teknologi] itu bekerja karena doa? Tsk, lihat ini.'",
+      "Pernyataan paradoks: 'Semakin [sesuatu] dipaksa cepat, semakin [sesuatu] itu merana. Ironis, kan?'",
+      "Ancaman ringan: 'Jangan pernah remehkan [komponen], atau kau akan menyesal seumur hidup.'",
+      "Konteks relatable: 'Setiap kali kau [aktivitas sehari-hari], ada [komponen] yang bekerja keras sampai mau meledak. Kau tidak tahu berterima kasih.'"
+    ],
+    "sarcasmDialogueRules": [
+      "Di [TAPI], ejek Ipul dengan perbandingan gagal: 'Ipul, kau ini seperti [analogi], maunya cepat tapi malah [hasil buruk].'",
+      "Sisipkan suara batin komponen yang menderita: 'Si [komponen] menjerit, \"Tolong, aku tidak sanggup lagi!\"'",
+      "Gunakan angka nyata untuk memperkuat sindiran: 'Suhu naik 20 derajat, dan kau masih berharap keajaiban?'",
+      "Di [CLIMAX], beri vonis penguasa: 'Dengar baik-baik, Manusia Fana: [prinsip]. Titik. Jangan bantah.'"
+    ],
+    "personificationAndAnalogy": [
+      "Personifikasi komponen sebagai pekerja yang kelelahan: 'Si transistor berteriak, \"Aku sudah bekerja shift 24 jam!\"'",
+      "Analogi sehari-hari yang absurd: 'Chip itu seperti koki restoran cepat saji: makin banyak pesanan, makin kacau, dan akhirnya kompor meledak.'",
+      "Bandingkan sistem dengan drama rumah tangga: 'Kalau [komponen] dan [komponen] tidak akur, ya begini jadinya: berantakan dan panas.'"
+    ],
+    "escalationAndPlotTwist": [
+      "Mulai dari masalah sepele, lalu tiap beat tambahkan komplikasi baru: 'Bukan cuma [masalah awal], tapi juga [masalah kedua], dan puncaknya [masalah ketiga].'",
+      "Sisipkan plot twist berupa fakta mengejutkan di [CLIMAX]: 'Ternyata, solusinya bukan [dugaan umum], melainkan [fakta nyata]. Kau tidak akan menyangka.'",
+      "Gunakan angka sebagai senjata twist: 'Kau kira [angka kecil], tapi kenyataannya [angka besar]. Itu baru namanya kejutan.'"
+    ],
+    "highlightTagRules": [
+      "Gunakan [TAPI] di awal kalimat kontras untuk menandai perubahan nada.",
+      "Pakai [OVERHEAT] atau [SELAMAT!] sebagai tag status komponen yang dramatis, tulis dengan huruf kapital semua.",
+      "Untuk istilah teknis, gunakan [istilah] agar subtitle otomatis menebalkan dan membuat penonton fokus."
+    ]
+  },
+  "animationPipelineRules": {
+    "anime2dCinematography": [
+      "Setiap siklus wajib 2 cut bergantian: Cut A Host (Maou Vaelen/Ipul) durasi 2.2-2.6 detik lalu Cut B Cutaway teknis durasi 2.2-2.6 detik, transisi keras tanpa fade agar eskalasi 'masalah beranak masalah' terasa; shotLayout Cut A pakai host_hero_alternating_cutaway atau host_dark_hud_split, Cut B pakai dramatic_closeup_domain/action_clash_diagonal.",
+      "Setiap cut dipatok tepat 1 impactBeat dengan style bw_manga_invert|black_flash|crimson_flash pada frame puncak (frame tengah), diikuti 1 cameraMotion2d sesuai shotLayout (crash_zoom_impact untuk impact, slow_push_in untuk dialog sarkas, dutch_shibuya_shake untuk panik) dan 1-2 sakugaVfx2d dari subset enum yang kontras dengan satsueiMood.",
+      "Dialog sarkas Maou Vaelen vs Ipul ditulis sebagai mangaSfxText Katakana murni (mis. ドォォン!!, 領域展開!, グヌヌ…) maksimal 8 karakter, ditempel di area negatif frame, tidak pernah memakai huruf Latin/emoji, dan wajib selaras dengan cutawayKind yang aktif.",
+      "Eskalasi wajib naik tiap beat: pose_default_smirk -> pose_explaining -> pose_shock_panic -> pose_climax_domain, satsueiMood bergeser gelap (jjk_cursed_blue/shibuya_neon -> sukuna_crimson -> hollow_purple), dan cutawayPrompt selalu diawali 'Extreme macro dark-action 2D anime cel' + diakhiri '9:16 vertical'."
+    ],
+    "gengaSvgCodingRules": [
+      "Root wajib persis <svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 540 540'> dengan latar transparan (tanpa <rect> background putih/penuh), hanya stroke/fill neon dark-blueprint (#0a1a3a, #1e90ff, #00e5ff, #ff2d55) di atas kanvas gelap transparan.",
+      "Dilarang mutlak: <text>, <script>, <foreignObject>, <image>, event handler (onclick/onload), dan CDN eksternal; semua bentuk digambar manual via <path>, <circle>, <line>, <polygon>, <g> agar render 100% offline.",
+      "Gunakan grup berlapis <g id='layer_bg'|'layer_cutaway'|'layer_vfx'|'layer_impact'> dengan urutan z benar, lineart G-pen tebal 2-4px, glow via <filter> feGaussianBlur sederhana, dan koordinat dibatasi 0-540 pada kedua sumbu.",
+      "Setiap gengaSvg harus merepresentasikan cutawayKind aktif secara teknis (mis. copper_coils_sparks = kumparan tembaga + percikan, fluid_vortex_tank = pusaran fluida) dan tetap terbaca dalam rasio 9:16 saat di-crop vertikal."
+    ],
+    "stage3dChoreographyRules": [
+      "Setiap adegan 3D Diorama wajib merangkai 4-7 objek dari himpunan {explode_stack, vector_arrows, callout_pin, pipe, wire_cable, thermalGlow} dengan minimal 1 explode_stack sebagai anchor dan 1 vector_arrows sebagai penunjuk arah gaya/panas.",
+      "explode_stack dipisah vertikal/diagonal dengan jarak antar-part 8-14 unit, tiap part diberi callout_pin berlabel teknis dan wire_cable/pipe yang menghubungkan sumber ke target agar alur sebab-akibat terbaca.",
+      "thermalGlow ditempel pada part paling panas/tertekan (warna crimson untuk overheat, cyan untuk tekanan dingin) dan harus konsisten dengan satsueiMood serta cutawayKind yang dipilih pada blueprint 2D.",
+      "Variasi cameraShot 3D wajib berganti tiap beat (closeup_hands -> isometric_cutaway -> disaster_shake -> full_cross_section -> hero_low) dengan durasi 2.2-2.6 detik sinkron impactBeat 2D, tanpa memutus kontinuitas objek antar-shot."
+    ],
+    "jsonReliabilityGuard": [
+      "Output HANYA satu objek JSON valid tanpa markdown, tanpa komentar, tanpa teks pembuka/penutup; semua string pakai kutip ganda dan escape yang benar untuk tanda kutip dalam SVG (gunakan kutip tunggal di atribut SVG).",
+      "Semua nilai enum wajib persis dari daftar MaouEdu (haikeiBg, characterPose, shotLayout, cameraMotion2d, satsueiMood, sakugaVfx2d, impactBeat.style, cutawayKind); dilarang mengarang nilai baru atau salah eja.",
+      "sakugaVfx2d selalu array 1-2 item dari subset resmi, mangaSfxText Katakana murni, dan setiap field wajib terisi (tidak boleh null/kosong) agar validator pipeline otomatis lolos 100%."
+    ]
+  },
+  "goldenScriptExemplars": [
+    {
+      "topic": "cara kerja chip prosesor komputer bisa mikir secepat kilat",
+      "title": "Chip Kilat, Otak yang Kepanasan",
+      "beats": {
+        "hook": {
+          "phase": "HOOK",
+          "componentLabel": "OTAK SILIKON",
+          "narration": "Kau pikir chip itu mikir pakai sihir? Tsk, dia cuma menembak miliaran transistor [TAPI] makin cepat, makin panas, dan kau tetap saja menuntut.",
+          "comicText": "SERIUS?!",
+          "cameraShot": "closeup_hands",
+          "objectKinds": [
+            "explode_stack",
+            "spotlight_cone"
+          ]
+        },
+        "tapi": {
+          "phase": "TAPI",
+          "componentLabel": "TRANSISTOR KEPANASAN",
+          "narration": "Si transistor menjerit, 'Aku bekerja 5 GHz tanpa henti!' Suhu naik 20 derajat, [OVERHEAT] mengintai, dan Ipul masih santai main game.",
+          "bannerText": "OVERHEAT!",
+          "cameraShot": "disaster_shake",
+          "objectKinds": [
+            "explode_stack",
+            "vector_arrows",
+            "callout_pin"
+          ]
+        },
+        "jadi": {
+          "phase": "JADI",
+          "componentLabel": "SISTEM PENDINGIN",
+          "narration": "[JADI] pasang heatsink dan kipas, seperti kau memberi minum kuli bangunan yang kehausan. Dingin sedikit, tapi jangan harap adem.",
+          "bannerText": "SOLUSI PENGUASA",
+          "cameraShot": "isometric_cutaway",
+          "objectKinds": [
+            "explode_stack",
+            "pipe",
+            "callout_pin"
+          ]
+        },
+        "climax": {
+          "phase": "CLIMAX",
+          "componentLabel": "VONIS AKHIR",
+          "narration": "Dengar baik-baik, Manusia Fana: chip cepat itu bukan sulap, tapi arsitektur cerdas. [SELAMAT!] kau sudah tahu rahasianya, sekarang jangan salahkan chip kalau kau masih lambat.",
+          "bannerText": "SELAMAT!",
+          "cameraShot": "hero_low",
+          "objectKinds": [
+            "explode_stack",
+            "spotlight_cone"
+          ]
+        }
+      }
+    },
+    {
+      "topic": "kenapa kapal selam nggak penyok di dasar laut dalam",
+      "title": "Tekanan Laut, Kapal Selam Baja",
+      "beats": {
+        "hook": {
+          "phase": "HOOK",
+          "componentLabel": "LAMBUNG BAJA",
+          "narration": "Kau kira kapal selam itu penyok karena tekanan? Tsk, justru tekanan itu yang bikin dia tetap utuh, [TAPI] hanya jika desainnya benar.",
+          "comicText": "MASA?!",
+          "cameraShot": "isometric_cutaway",
+          "objectKinds": [
+            "glass_tank",
+            "vector_arrows"
+          ]
+        },
+        "tapi": {
+          "phase": "TAPI",
+          "componentLabel": "DINDING LAMBUNG",
+          "narration": "Ipul, kalau lambungnya tipis, tekanan 100 atmosfer akan [PENYOK] seperti kaleng soda diinjak. Suara batin baja: 'Aku tidak sanggup menahan!'",
+          "bannerText": "PENYOK!",
+          "cameraShot": "disaster_shake",
+          "objectKinds": [
+            "glass_tank",
+            "vector_arrows",
+            "callout_pin"
+          ]
+        },
+        "jadi": {
+          "phase": "JADI",
+          "componentLabel": "TEKANAN IMBANG",
+          "narration": "[JADI] desain silinder dan kompartemen kedap air membuat tekanan terdistribusi merata, seperti balon yang ditekan tapi tetap bulat. Itu kuncinya.",
+          "bannerText": "TEKANAN IMBANG",
+          "cameraShot": "full_cross_section",
+          "objectKinds": [
+            "glass_tank",
+            "pipe",
+            "callout_pin"
+          ]
+        },
+        "climax": {
+          "phase": "CLIMAX",
+          "componentLabel": "VONIS AKHIR",
+          "narration": "Dengar, Manusia Fana: kekuatan sejati bukan melawan tekanan, tapi menari dengannya. [SELAMAT!] kau sudah paham, jangan tanya lagi kenapa kapal selam tidak penyok.",
+          "bannerText": "SELAMAT!",
+          "cameraShot": "hero_low",
+          "objectKinds": [
+            "glass_tank",
+            "spotlight_cone"
+          ]
+        }
+      }
+    }
+  ],
+  "goldenDirectorExemplars": [
+    {
+      "topic": "overheat turbin mesin jet",
+      "directorNotes": "Strategi pacing 2.4 detik + kontras crimson-cyan",
+      "sampleBlueprint": {
+        "haikeiBg": "anime_lab",
+        "characterPose": "pose_shock_panic",
+        "shotLayout": "action_clash_diagonal",
+        "cameraMotion2d": "dutch_shibuya_shake",
+        "satsueiMood": "sukuna_crimson",
+        "sakugaVfx2d": [
+          "black_flash_2d",
+          "manga_speed_lines_2d"
+        ],
+        "mangaSfxText": "ドォォン!!",
+        "cutawayKind": "supersonic_heat_plates",
+        "cutawayPrompt": "Extreme macro dark-action 2D anime cel frame of glowing crimson turbine blades at 1600C, sharp G-pen ink lineart, dramatic rim light, 9:16 vertical",
+        "gengaSvg": "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 540 540'><g id='layer_bg' stroke='#1e90ff' stroke-width='2' fill='none'><circle cx='270' cy='270' r='200' opacity='0.35'/><circle cx='270' cy='270' r='150' opacity='0.5'/></g><g id='layer_cutaway' stroke='#00e5ff' stroke-width='3' fill='none'><circle cx='270' cy='270' r='110'/><path d='M270 160 L300 200 L285 240 L315 270 L285 300 L300 340 L270 380 L240 340 L255 300 L225 270 L255 240 L240 200 Z' fill='#ff2d55' fill-opacity='0.25'/><line x1='270' y1='160' x2='270' y2='380'/><line x1='160' y1='270' x2='380' y2='270'/></g><g id='layer_vfx' stroke='#ff2d55' stroke-width='2' fill='none'><path d='M120 120 L200 180'/><path d='M420 120 L340 180'/><path d='M120 420 L200 360'/><path d='M420 420 L340 360'/></g><g id='layer_impact' stroke='#00e5ff' stroke-width='2' fill='none'><circle cx='270' cy='270' r='40'/><path d='M270 200 L270 230 M270 310 L270 340 M200 270 L230 270 M310 270 L340 270'/></g></svg>"
+      }
+    },
+    {
+      "topic": "tekanan kapal selam laut dalam",
+      "directorNotes": "Strategi domain void + cutaway hidrodinamika neon cyan",
+      "sampleBlueprint": {
+        "haikeiBg": "domain_void",
+        "characterPose": "pose_climax_domain",
+        "shotLayout": "host_hero_alternating_cutaway",
+        "cameraMotion2d": "crash_zoom_impact",
+        "satsueiMood": "hollow_purple",
+        "sakugaVfx2d": [
+          "domain_seal_2d",
+          "embers_petals_2d"
+        ],
+        "mangaSfxText": "領域展開!",
+        "cutawayKind": "fluid_vortex_tank",
+        "cutawayPrompt": "Extreme macro dark-action 2D anime cel cutaway of titanium submarine hull resisting crushing deep-sea vortex pressure, neon cyan glow, 9:16 vertical",
+        "gengaSvg": "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 540 540'><g id='layer_bg' stroke='#7b2dff' stroke-width='2' fill='none'><circle cx='270' cy='270' r='210' opacity='0.3'/><circle cx='270' cy='270' r='160' opacity='0.45'/></g><g id='layer_cutaway' stroke='#00e5ff' stroke-width='3' fill='none'><ellipse cx='270' cy='270' rx='150' ry='80'/><ellipse cx='270' cy='270' rx='110' ry='55'/><ellipse cx='270' cy='270' rx='70' ry='32'/><path d='M120 270 Q270 180 420 270 Q270 360 120 270 Z' fill='#00e5ff' fill-opacity='0.12'/></g><g id='layer_vfx' stroke='#7b2dff' stroke-width='2' fill='none'><path d='M270 60 Q320 150 270 240'/><path d='M270 480 Q220 390 270 300'/><path d='M60 270 Q150 220 240 270'/><path d='M480 270 Q390 320 300 270'/></g><g id='layer_impact' stroke='#00e5ff' stroke-width='2' fill='none'><circle cx='270' cy='270' r='30'/><path d='M270 230 L270 250 M270 290 L270 310 M230 270 L250 270 M290 270 L310 270'/></g></svg>"
+      }
+    }
+  ],
+  "liveLearnedSamples": []
+}

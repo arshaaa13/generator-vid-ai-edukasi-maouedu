@@ -4,7 +4,6 @@ import {
   drawScienceMeter,
   drawCelebrationConfetti
 } from "/toon-renderer.js";
-import { Maou3DStage } from "/scene3d.js";
 import {
   MaouAnimeMappaEngine,
   CHAR_POSE_URLS,
@@ -57,7 +56,18 @@ let serverConfig = {
   hasElevenlabsEnvKey: false,
   hasGeminiEnvKey: false,
   enableVeoHeroShots: false,
+  gpuWorker: null,
   styleAnchors: { haikei: false, kyara: false, masterSheet: false }
+};
+
+let gpuWorkerState = {
+  online: false,
+  worker: null,
+  checkpoints: [],
+  loras: [],
+  motionLoras: [],
+  inputs: [],
+  error: null
 };
 
 const sceneAudioBuffers = new Map();
@@ -159,10 +169,22 @@ function getLocalKeys() {
     elevenlabsVoiceId:
       localStorage.getItem("maou_el_voice") || serverConfig.elevenlabsVoiceId || "nPczCjzI2devNBz1zQrb",
     elevenlabsApiKey: localStorage.getItem("maou_el_key") || "",
+    aiProvider: localStorage.getItem("maou_ai_provider") || serverConfig.defaultAiProvider || "auto",
+    sumopodApiKey: localStorage.getItem("maou_sumopod_key") || "",
+    sumopodModel: localStorage.getItem("maou_sumopod_model") || "auto",
     geminiApiKey: localStorage.getItem("maou_gemini_key") || "",
     geminiTextModel: localStorage.getItem("maou_gemini_text_model") || "auto",
     geminiImageModel: localStorage.getItem("maou_gemini_image_model") || "auto",
     geminiTtsModel: localStorage.getItem("maou_gemini_tts_model") || "auto",
+    comfyUrl:
+      (gpuWorkerState?.online && gpuWorkerState?.worker?.tunnelUrl)
+        ? gpuWorkerState.worker.tunnelUrl
+        : localStorage.getItem("maou_comfy_url") || gpuWorkerState?.worker?.tunnelUrl || "",
+    comfyCheckpoint: localStorage.getItem("maou_comfy_ckpt") || "",
+    comfyLora: localStorage.getItem("maou_comfy_lora") || "auto",
+    comfyMotionLora: localStorage.getItem("maou_comfy_motion_lora") || "auto",
+    comfyLoraStrength: Number(localStorage.getItem("maou_comfy_lora_strength") || 0.72),
+    comfyCharLock: localStorage.getItem("maou_comfy_char_lock") !== "false",
     accessPin: localStorage.getItem("maou_access_pin") || ""
   };
 }
@@ -231,20 +253,106 @@ function populateGeminiModelsUI(catalog) {
   }
 }
 
+function populateSumopodModelsUI(sumopodInfo = null) {
+  if (!sumopodInfo) return;
+  const keys = getLocalKeys();
+  const sel = document.getElementById("sumopodModelSelect");
+  const badge = document.getElementById("sumopodStatusBadge");
+  const st = document.getElementById("sumopodModelsSyncStatus");
+  const models = Array.isArray(sumopodInfo.models) ? sumopodInfo.models : [];
+
+  if (badge) {
+    badge.textContent = sumopodInfo.ok
+      ? `🟢 Aktif (${models.length} Model)`
+      : serverConfig.hasSumopodEnvKey || keys.sumopodApiKey
+        ? "⚠️ Periksa Key"
+        : "Belum Diisi";
+    badge.className = sumopodInfo.ok ? "badge badge-gold" : "badge badge-outline";
+  }
+
+  if (sel && models.length) {
+    const prev = keys.sumopodModel || "auto";
+    sel.innerHTML = "";
+    const autoOpt = document.createElement("option");
+    autoOpt.value = "auto";
+    autoOpt.textContent = `⚡ Auto Pilihan Terbaik di Key (${models[0]?.id || "deepseek-v4.1-flash-1017"})`;
+    sel.appendChild(autoOpt);
+    for (const m of models) {
+      const opt = document.createElement("option");
+      opt.value = m.id;
+      const ctxLabel = m.maxInputTokens ? ` • ${(m.maxInputTokens / 1000).toFixed(0)}k ctx` : "";
+      opt.textContent = `💎 ${m.id}${ctxLabel}`;
+      sel.appendChild(opt);
+    }
+    sel.value = Array.from(sel.options).some((o) => o.value === prev) ? prev : "auto";
+  }
+
+  if (st) {
+    if (sumopodInfo.ok) {
+      st.textContent = `✅ Aktif: ${models.map((m) => m.id).join(", ")} (via ai.sumopod.com/v1)`;
+    } else if (serverConfig.hasSumopodEnvKey) {
+      st.textContent = `SUMOPOD_API_KEY aktif di server (.env.local / Env Vars) • ${sumopodInfo.warning || ""}`;
+    } else if (sumopodInfo.warning) {
+      st.textContent = sumopodInfo.warning;
+    }
+  }
+}
+
+function renderScriptTrainerUI(summary = null) {
+  if (!summary) return;
+  serverConfig.trainedScriptSummary = summary;
+  const badge = document.getElementById("scriptTrainBadge");
+  const hint = document.getElementById("scriptTrainActiveHint");
+  const sumBadge = document.getElementById("sumopodStatusBadge");
+
+  const parity = Number(summary.estimatedParityPct) || 90;
+  const exCount = Number(summary.goldenExemplarCount) || 0;
+  const liveCount = Number(summary.liveLearnedCount) || 0;
+  const teacher = summary.teacherModel || "deepseek-v4.1-flash-1017";
+
+  if (badge) {
+    badge.textContent = summary.distilledSessions > 0
+      ? `🎓 Terlatih ~${parity}% (${exCount} Emas + ${liveCount} Live)`
+      : `🎓 Siap Dilatih (${teacher})`;
+    badge.className = summary.distilledSessions > 0 ? "badge badge-gold" : "badge badge-outline";
+  }
+
+  if (hint) {
+    if (summary.sumopodExhausted) {
+      hint.innerHTML = `<span style="color:#fca5a5;">⚡ <strong>Saldo/Limit Sumopod Habis</strong> — otomatis memakai <strong>AI Gratis Terlatih (~${parity}% gaya ${teacher})</strong>!</span>`;
+      if (sumBadge) {
+        sumBadge.textContent = "⚡ Habis → AI Gratis";
+        sumBadge.className = "badge badge-outline";
+      }
+    } else {
+      const trainedLabel = summary.trainedAt
+        ? `Terakhir dilatih: ${new Date(summary.trainedAt).toLocaleString("id-ID")}`
+        : "Belum ada sesi distilasi live";
+      hint.textContent = `Otak aktif: ${summary.activeBrainLabel} • ${trainedLabel}. Setiap hasil Sumopod juga otomatis dipelajari AI Gratis.`;
+    }
+  }
+}
+
 async function syncLiveGeminiModels(silent = false) {
   const btn = document.getElementById("syncGeminiModelsBtn");
+  const sumBtn = document.getElementById("syncSumopodModelsBtn");
   const st = document.getElementById("geminiModelsSyncStatus");
   if (btn && !silent) {
     btn.disabled = true;
     btn.textContent = "⏳ Sinkronisasi dari Gemini API...";
   }
+  if (sumBtn && !silent) {
+    sumBtn.disabled = true;
+    sumBtn.textContent = "⏳...";
+  }
   try {
     const keys = getLocalKeys();
     const typedKey = document.getElementById("geminiApiKeyInput")?.value.trim() || keys.geminiApiKey;
+    const typedSumopodKey = document.getElementById("sumopodApiKeyInput")?.value.trim() || keys.sumopodApiKey;
     const resp = await fetch("/api/models", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ geminiApiKey: typedKey })
+      body: JSON.stringify({ geminiApiKey: typedKey, sumopodApiKey: typedSumopodKey })
     });
     const data = await resp.json();
     if (data?.categories) {
@@ -257,12 +365,19 @@ async function syncLiveGeminiModels(silent = false) {
             : data.warning || `Katalog bawaan (${data.total} model) siap dipakai.`;
       }
     }
+    if (data?.sumopod) {
+      populateSumopodModelsUI(data.sumopod);
+    }
   } catch (err) {
     if (st && !silent) st.textContent = `⚠️ Gagal sync live: ${err.message}`;
   } finally {
     if (btn && !silent) {
       btn.disabled = false;
       btn.textContent = "🔄 Sync Live Semua Model dari API Gemini";
+    }
+    if (sumBtn && !silent) {
+      sumBtn.disabled = false;
+      sumBtn.textContent = "🔄 Cek Model";
     }
   }
 }
@@ -284,6 +399,237 @@ function updateVoiceStatusUI(keysArg = null) {
     const hasEl = serverConfig.hasElevenlabsEnvKey || Boolean(keys.elevenlabsApiKey);
     if (dot) dot.classList.toggle("active-el", hasEl);
     if (lbl) lbl.textContent = hasEl ? `ElevenLabs (${keys.elevenlabsVoiceId})` : "ElevenLabs Belum Diatur";
+  }
+}
+
+function formatDurationHm(totalSec = 0) {
+  const s = Math.max(0, Math.round(Number(totalSec) || 0));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  return hrs > 0 ? `${hrs}j ${mins}m` : `${mins}m`;
+}
+
+function formatResetSchedule(isoStr, msUntilReset) {
+  const ms = Number(msUntilReset) || 0;
+  const days = Math.floor(ms / 86_400_000);
+  const hrs = Math.floor((ms % 86_400_000) / 3_600_000);
+  const countdown = days > 0 ? `dlm ${days}h ${hrs}j` : `dlm ${Math.max(1, hrs)}j`;
+  try {
+    const dt = new Date(isoStr);
+    const label = dt.toLocaleDateString("id-ID", {
+      weekday: "short",
+      day: "numeric",
+      month: "short"
+    });
+    const hhmm = dt.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+    return `${label} ${hhmm} (${countdown})`;
+  } catch {
+    return countdown;
+  }
+}
+
+function populateGpuModelDropdowns(data = {}) {
+  const keys = getLocalKeys();
+  const loras = Array.isArray(data.loras) ? data.loras : [];
+  const ckpts = Array.isArray(data.checkpoints) ? data.checkpoints : [];
+  const mLoras = Array.isArray(data.motionLoras) ? data.motionLoras : [];
+
+  const fillLoraSelect = (selId, currentVal) => {
+    const sel = document.getElementById(selId);
+    if (!sel) return;
+    sel.innerHTML = "";
+    [
+      ["auto", `✨ Auto Pilih LoRA (${loras.length} tersedia)`],
+      ["none", "Tanpa LoRA (Checkpoint + IP-Adapter)"]
+    ].forEach(([val, txt]) => {
+      const o = document.createElement("option");
+      o.value = val;
+      o.textContent = txt;
+      sel.appendChild(o);
+    });
+    for (const l of loras) {
+      const o = document.createElement("option");
+      o.value = l;
+      o.textContent = `✨ ${l}`;
+      sel.appendChild(o);
+    }
+    sel.value = Array.from(sel.options).some((o) => o.value === currentVal) ? currentVal : "auto";
+  };
+
+  fillLoraSelect("quickComfyLoraSelect", keys.comfyLora);
+  fillLoraSelect("comfyLoraSelect", keys.comfyLora);
+
+  const ckptSel = document.getElementById("comfyCheckpointSelect");
+  if (ckptSel) {
+    ckptSel.innerHTML = `<option value="">⚡ Auto Checkpoint (${ckpts.length} tersedia)</option>`;
+    for (const c of ckpts) {
+      const o = document.createElement("option");
+      o.value = c;
+      o.textContent = c;
+      ckptSel.appendChild(o);
+    }
+    ckptSel.value = ckpts.includes(keys.comfyCheckpoint) ? keys.comfyCheckpoint : "";
+  }
+
+  const mlSel = document.getElementById("comfyMotionLoraSelect");
+  if (mlSel) {
+    mlSel.innerHTML = `<option value="auto">⚡ Auto Sesuai Phase (Zoom/Pan)</option><option value="none">Tanpa Motion LoRA</option>`;
+    for (const m of mLoras) {
+      const o = document.createElement("option");
+      o.value = m;
+      o.textContent = `🎞️ ${m}`;
+      mlSel.appendChild(o);
+    }
+    mlSel.value = Array.from(mlSel.options).some((o) => o.value === keys.comfyMotionLora) ? keys.comfyMotionLora : "auto";
+  }
+}
+
+function renderGpuWorkerHud(statusPayload = null) {
+  const payload = statusPayload || gpuWorkerState || {};
+  const w = payload.worker || {};
+  const online = Boolean(payload.online ?? w.online);
+  const platformLabel = w.platform === "colab" ? "Colab" : w.platform === "kaggle" ? "Kaggle" : "GPU";
+  const hasWeeklyLimit = Number(w.weeklyLimitHours) > 0;
+  const remText =
+    hasWeeklyLimit && w.weeklyRemainingHours !== null && w.weeklyRemainingHours !== undefined
+      ? `${Number(w.weeklyRemainingHours).toFixed(1)}/${w.weeklyLimitHours}j`
+      : null;
+
+  const pillDot = document.getElementById("gpuStatusDot");
+  const pillLbl = document.getElementById("gpuStatusPillLabel");
+  if (pillDot) {
+    pillDot.classList.remove("active-el", "gpu-offline", "gpu-warn");
+    pillDot.classList.add(online ? (w.lowQuotaWarning ? "gpu-warn" : "active-el") : "gpu-offline");
+  }
+  if (pillLbl) {
+    if (online) {
+      pillLbl.textContent = remText
+        ? `GPU ${platformLabel}: Tersambung • Sisa ${remText}`
+        : `GPU ${platformLabel}: Tersambung (${formatDurationHm(w.sessionElapsedSec)})`;
+    } else {
+      pillLbl.textContent = remText ? `GPU LoRA Offline • Limit ${remText}` : "GPU LoRA: Offline";
+    }
+  }
+
+  const cardBadge = document.getElementById("gpuCardStateBadge");
+  if (cardBadge) {
+    cardBadge.textContent = online ? `🟢 ${platformLabel} Online` : "⚪ Offline";
+    cardBadge.className = online ? "badge badge-gold" : "badge badge-outline";
+  }
+
+  const summaryEl = document.getElementById("gpuQuotaSummaryText");
+  if (summaryEl) {
+    if (online) {
+      const loraCount = Array.isArray(payload.loras) ? payload.loras.length : 0;
+      summaryEl.innerHTML = `✅ <strong>Otomatis Tersambung</strong> ke <code>${escapeHtml(w.tunnelUrl || "tunnel")}</code> (${loraCount} LoRA siap dipakai).`;
+    } else {
+      summaryEl.innerHTML = `Jalankan <strong>Sel 4</strong> di notebook <code title="MaouEdu_Anime_LoRA_ComfyUI.ipynb">Kaggle/Colab</code> agar otomatis tersambung ke web ini.`;
+    }
+  }
+
+  const barFill = document.getElementById("gpuQuotaBarFill");
+  if (barFill) {
+    const pct = hasWeeklyLimit ? Math.min(100, Math.max(0, Number(w.weeklyPercentUsed) || 0)) : online ? 25 : 0;
+    barFill.style.width = `${pct}%`;
+    barFill.classList.toggle("danger", Boolean(w.lowQuotaWarning) || pct >= 85);
+  }
+
+  const weeklyEl = document.getElementById("gpuWeeklyLimitText");
+  if (weeklyEl) {
+    if (hasWeeklyLimit) {
+      weeklyEl.textContent = `Sisa ${Number(w.weeklyRemainingHours ?? w.weeklyLimitHours).toFixed(1)}j / ${w.weeklyLimitHours}j (Terpakai ${formatDurationHm(w.weeklyUsedSeconds)})`;
+    } else {
+      weeklyEl.textContent = "Dinamis (Colab Free)";
+    }
+  }
+
+  const resetEl = document.getElementById("gpuResetCountdownText");
+  if (resetEl) {
+    resetEl.textContent = hasWeeklyLimit ? formatResetSchedule(w.weekResetAt, w.msUntilReset) : "Sesuai antrean Colab";
+  }
+
+  const sessionEl = document.getElementById("gpuSessionTimerText");
+  if (sessionEl) {
+    sessionEl.textContent = online
+      ? `${formatDurationHm(w.sessionElapsedSec)} • Sisa ${formatDurationHm(w.sessionRemainingSec)}`
+      : `Offline (Maks ${w.sessionMaxHours || 12}j/sesi)`;
+  }
+
+  const vramEl = document.getElementById("gpuVramText");
+  if (vramEl) {
+    vramEl.textContent = online
+      ? `${w.gpuCount > 1 ? `${w.gpuCount}× ` : ""}${w.gpuName || "GPU"} (${w.vramFreeGb}/${w.vramTotalGb} GB)`
+      : "-";
+  }
+
+  const noteEl = document.getElementById("gpuQuotaHonestyNote");
+  if (noteEl && w.quotaNote) noteEl.textContent = w.quotaNote;
+
+  const settingsBadge = document.getElementById("settingsGpuBadge");
+  if (settingsBadge) settingsBadge.textContent = online ? `🟢 ${platformLabel} Online` : "Offline";
+  const settingsLine = document.getElementById("settingsGpuStatusLine");
+  if (settingsLine) {
+    settingsLine.textContent = online
+      ? `✅ Tersambung ke ${w.gpuName} • ${(payload.checkpoints || []).length} Checkpoint • ${(payload.loras || []).length} LoRA`
+      : payload.error || "Belum ada Server GPU aktif.";
+  }
+
+  if (w.tunnelUrl) {
+    const qInp = document.getElementById("quickComfyUrlInput");
+    const sInp = document.getElementById("comfyUrlInput");
+    if (qInp && !qInp.value) qInp.value = w.tunnelUrl;
+    if (sInp && !sInp.value) sInp.value = w.tunnelUrl;
+  }
+
+  populateGpuModelDropdowns(payload);
+}
+
+async function refreshGpuWorkerStatus({ comfyUrlOverride = "", quick = false, registerManual = false } = {}) {
+  try {
+    const manualUrl = String(comfyUrlOverride || "").trim();
+
+    if (registerManual && manualUrl) {
+      await fetch("/api/comfy-lora", {
+        method: "POST",
+        headers: buildDirectorHeaders(),
+        body: JSON.stringify({ action: "register", tunnelUrl: manualUrl })
+      });
+    }
+
+    const qs = new URLSearchParams();
+    if (manualUrl) qs.set("comfyUrl", manualUrl);
+    if (quick) qs.set("quick", "1");
+    let resp = await fetch(`/api/comfy-lora?${qs.toString()}`);
+    let data = await resp.json();
+
+    // If manualUrl/cached URL is stale/offline, retry with server-registered latest tunnel automatically
+    if (!data?.online && !manualUrl && localStorage.getItem("maou_comfy_url")) {
+      localStorage.removeItem("maou_comfy_url");
+    }
+
+    if (data?.worker) {
+      gpuWorkerState = {
+        online: Boolean(data.online),
+        worker: data.worker,
+        checkpoints: data.checkpoints || [],
+        loras: data.loras || [],
+        motionLoras: data.motionLoras || [],
+        inputs: data.inputs || [],
+        error: data.error || null
+      };
+      if (data.worker.tunnelUrl && (data.online || registerManual)) {
+        localStorage.setItem("maou_comfy_url", data.worker.tunnelUrl);
+        const qInp = document.getElementById("quickComfyUrlInput");
+        const sInp = document.getElementById("comfyUrlInput");
+        if (qInp) qInp.value = data.worker.tunnelUrl;
+        if (sInp) sInp.value = data.worker.tunnelUrl;
+      }
+      renderGpuWorkerHud(gpuWorkerState);
+    }
+    return gpuWorkerState;
+  } catch (err) {
+    renderGpuWorkerHud({ ...gpuWorkerState, online: false, error: err.message });
+    return gpuWorkerState;
   }
 }
 
@@ -753,7 +1099,10 @@ async function runAutonomousPromptBuild(promptText, autoPlayAfter = true) {
               prompt,
               referenceUrl,
               geminiApiKey: keys.geminiApiKey,
-              geminiModel: keys.geminiTextModel
+              geminiModel: keys.geminiTextModel,
+              sumopodApiKey: keys.sumopodApiKey,
+              sumopodModel: keys.sumopodModel,
+              aiProvider: keys.aiProvider
             })
           });
           const data = await resp.json();
@@ -769,7 +1118,18 @@ async function runAutonomousPromptBuild(promptText, autoPlayAfter = true) {
           sceneVideoClips.clear();
 
           videoTitleDisplay.textContent = currentScript.title;
-          aiEngineBadge.textContent = currentScript.aiEngine || "Auto-Research";
+          aiEngineBadge.textContent = currentScript.sumopodFallbackNotice
+            ? `⚡ ${currentScript.aiEngine || "AI Gratis Terlatih"}`
+            : currentScript.aiEngine || "Auto-Research";
+          if (currentScript.sumopodFallbackNotice) {
+            aiEngineBadge.title = currentScript.sumopodFallbackNotice;
+            if (serverConfig.trainedScriptSummary) {
+              renderScriptTrainerUI({
+                ...serverConfig.trainedScriptSummary,
+                sumopodExhausted: true
+              });
+            }
+          }
           renderResearchBox(currentScript.research);
           if (currentScript.referenceMetadata) showTikTokAnalysis(currentScript.referenceMetadata);
           renderSceneList();
@@ -779,7 +1139,12 @@ async function runAutonomousPromptBuild(promptText, autoPlayAfter = true) {
         onVisualProduction: async (data) => {
           if (activeMode === "anime_mappa") {
             autoBuildVideoBtn.textContent = `⚔️ 4/7 Anime 2D MAPPA (${data.scenes.length} Scene)...`;
-            return await renderScenesWithAnimeMappa();
+            const res = await renderScenesWithAnimeMappa();
+            const useLoraGpu = Boolean(document.getElementById("toggleAutoComfyLora")?.checked);
+            if (useLoraGpu && currentScript?.scenes?.length) {
+              await runComfyLoraBatchForWorkflow();
+            }
+            return res;
           }
           return { ok: true };
         },
@@ -905,6 +1270,9 @@ async function renderScenesWithAnimeMappa(singleIdx = null) {
         scenes: targetScenes,
         geminiApiKey: keys.geminiApiKey,
         geminiModel: keys.geminiTextModel,
+        sumopodApiKey: keys.sumopodApiKey,
+        sumopodModel: keys.sumopodModel,
+        aiProvider: keys.aiProvider,
         styleMemoryHints
       })
     });
@@ -1130,7 +1498,10 @@ async function runGeminiVisualCritic(targetIdx = activeSceneIndex) {
             scene,
             topic: currentScript.topic || currentScript.title || "",
             geminiApiKey: keys.geminiApiKey,
-            geminiModel: keys.geminiTextModel
+            geminiModel: keys.geminiTextModel,
+            sumopodApiKey: keys.sumopodApiKey,
+            sumopodModel: keys.sumopodModel,
+            aiProvider: keys.aiProvider
           })
         });
       }
@@ -1318,6 +1689,100 @@ async function runVeoHeroShot(targetIdx) {
   alert("Veo Hero-Shot masih memproses di server Google; coba lagi beberapa saat.");
 }
 
+async function runComfyLoraClipForScene(targetIdx, { silent = false } = {}) {
+  const scene = currentScript?.scenes?.[targetIdx];
+  if (!scene) return { ok: false, error: "Scene tidak ditemukan" };
+
+  const keys = getLocalKeys();
+  const comfyUrl = keys.comfyUrl || gpuWorkerState?.worker?.tunnelUrl || "";
+  const startResp = await fetch("/api/comfy-lora", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "start",
+      comfyUrl,
+      scene,
+      topic: currentScript.topic || currentScript.title || "",
+      checkpointName: keys.comfyCheckpoint,
+      loraName: keys.comfyLora,
+      loraStrength: keys.comfyLoraStrength,
+      motionLoraName: keys.comfyMotionLora,
+      useCharacterLock: keys.comfyCharLock
+    })
+  });
+  const startData = await startResp.json();
+  if (!startData.ok || !startData.promptId) {
+    if (startData.worker) renderGpuWorkerHud({ ...gpuWorkerState, online: !startData.offline, worker: startData.worker });
+    if (!silent) {
+      alert("Anime LoRA GPU gagal dimulai: " + (startData.error || "Server GPU Offline"));
+    }
+    return { ok: false, error: startData.error || "Gagal memulai ComfyUI" };
+  }
+
+  for (let attempt = 0; attempt < 60; attempt++) {
+    await new Promise((r) => setTimeout(r, 2500));
+    const pollResp = await fetch("/api/comfy-lora", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "poll",
+        promptId: startData.promptId,
+        comfyUrl
+      })
+    });
+    const pollData = await pollResp.json();
+    if (!pollData.ok) {
+      if (!silent) alert("Anime LoRA GPU gagal: " + (pollData.error || "Polling error"));
+      return { ok: false, error: pollData.error };
+    }
+    const srcUrl = pollData.videoDataUrl || pollData.videoUrl;
+    if (pollData.done && srcUrl) {
+      const videoEl = await loadVideoElement(srcUrl);
+      sceneVideoClips.set(targetIdx, {
+        videoEl,
+        url: srcUrl,
+        isComfyLora: true,
+        status: "succeed",
+        message: `🔥 Anime LoRA (${startData.meta?.lora || "AnimateDiff"})`
+      });
+      if (pollData.worker) {
+        gpuWorkerState = { ...gpuWorkerState, online: true, worker: pollData.worker };
+        renderGpuWorkerHud(gpuWorkerState);
+      }
+      renderSceneList();
+      updateActiveSceneUI();
+      return { ok: true, meta: startData.meta };
+    }
+  }
+
+  if (!silent) alert("Render Anime LoRA GPU masih berjalan di Kaggle/Colab; coba sebentar lagi.");
+  return { ok: false, error: "ComfyUI render timeout" };
+}
+
+async function runComfyLoraBatchForWorkflow() {
+  if (!currentScript?.scenes?.length) return;
+  const st = await refreshGpuWorkerStatus({ quick: false });
+  if (!st?.online) return;
+
+  const scope = document.getElementById("comfyLoraScopeSelect")?.value || "hook_climax";
+  const indices = currentScript.scenes
+    .map((sc, idx) => ({ sc, idx }))
+    .filter(({ sc, idx }) => {
+      if (scope === "all") return true;
+      return idx === 0 || sc.phase === "TAPI" || sc.phase === "CLIMAX";
+    })
+    .map((x) => x.idx);
+
+  for (let k = 0; k < indices.length; k++) {
+    const idx = indices[k];
+    if (autoBuildVideoBtn) {
+      autoBuildVideoBtn.textContent = `🔥 4/7 Anime LoRA Scene #${idx + 1} (${k + 1}/${indices.length})...`;
+    }
+    const r = await runComfyLoraClipForScene(idx, { silent: true });
+    if (!r.ok) break;
+  }
+}
+
 function renderResearchBox(research) {
   if (!research || (!research.summaryFacts?.length && !research.sources?.length)) {
     researchResultsBox.innerHTML = `
@@ -1376,10 +1841,13 @@ function renderSceneList() {
           ? `🧱 3D @untabiru5`
           : "";
     const clipBadge = clipInfo?.videoEl
-      ? clipInfo.isVeoHero
-        ? "🎞️ Veo Hero-Shot (Satsuei)"
-        : "🎥 Klip MP4 Siap"
+      ? clipInfo.isComfyLora
+        ? "🔥 Anime LoRA (GPU)"
+        : clipInfo.isVeoHero
+          ? "🎞️ Veo Hero-Shot (Satsuei)"
+          : "🎥 Klip MP4 Siap"
       : animBadge;
+    const loraBtnHtml = `<button class="btn btn-secondary btn-sm comfy-lora-scene-btn" data-idx="${index}" title="Render animasi anime nyata (AnimateDiff-Lightning + LoRA) via Server GPU Kaggle/Colab">🔥 LoRA</button>`;
     const veoBtnHtml =
       serverConfig.enableVeoHeroShots && abp?.is_hero_shot
         ? `<button class="btn btn-secondary btn-sm veo-hero-scene-btn" data-idx="${index}" title="Animasikan keyframe Hero Shot ini via Google Veo (cost-controlled)">🎞️ Veo</button>`
@@ -1413,6 +1881,7 @@ function renderSceneList() {
         <div style="display:flex;gap:5px;flex-wrap:wrap;">
           <button class="btn btn-secondary btn-sm rerender-cinema-btn" data-idx="${index}" title="Gambar ulang ilustrasi & animasi Anime 2D MAPPA untuk scene ini">⚔️ Anime 2D</button>
           <button class="btn btn-secondary btn-sm critic-scene-btn" data-idx="${index}" title="Evaluasi & upgrade visual scene ini via Gemini Vision">👁️ QC</button>
+          ${loraBtnHtml}
           ${veoBtnHtml}
           <label class="btn btn-secondary btn-sm" style="cursor:pointer;" title="Upload klip MP4 sendiri">
             📁 MP4
@@ -1510,6 +1979,21 @@ function renderSceneList() {
       const idx = Number(btn.dataset.idx);
       const rating = btn.classList.contains("btn-rate-weird") ? "weird" : "good";
       await submitSceneFeedback(idx, rating, btn);
+    });
+  });
+
+  document.querySelectorAll(".comfy-lora-scene-btn").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const idx = Number(btn.dataset.idx);
+      btn.disabled = true;
+      btn.textContent = "⏳ LoRA...";
+      try {
+        await runComfyLoraClipForScene(idx, { silent: false });
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🔥 LoRA";
+      }
     });
   });
 
@@ -2960,7 +3444,7 @@ function renderCompositeFrame({
   let renderedPureAnime2D = false;
 
   if (clip?.videoEl && clip.videoEl.readyState >= 2) {
-    if (clip.isVeoHero && mode === "anime_mappa" && animeMappaReady && animeMappaEngine) {
+    if ((clip.isVeoHero || clip.isComfyLora) && mode === "anime_mappa" && animeMappaReady && animeMappaEngine) {
       animeMappaEngine.renderVideoClipWithSatsuei(
         clip.videoEl,
         scene.animeBlueprint,
@@ -3182,8 +3666,30 @@ async function exportFullVideo() {
         width: targetW || 720,
         height: targetH || 1280,
         includeBgm: Boolean(toggleBgm?.checked),
-        renderAtTime: ({ sceneIndex, tSec, sceneElapsedSec, sceneDurationSec }) => {
+        renderAtTime: async ({ sceneIndex, tSec, sceneElapsedSec, sceneDurationSec }) => {
           activeSceneIndex = sceneIndex;
+          const clip = sceneVideoClips.get(sceneIndex);
+          if (clip?.videoEl && clip.videoEl.readyState >= 1 && Number.isFinite(clip.videoEl.duration) && clip.videoEl.duration > 0.05) {
+            const targetVidT = sceneElapsedSec % clip.videoEl.duration;
+            if (Math.abs((clip.videoEl.currentTime || 0) - targetVidT) > 0.015) {
+              await new Promise((resolve) => {
+                let done = false;
+                const finish = () => {
+                  if (done) return;
+                  done = true;
+                  clip.videoEl.removeEventListener("seeked", finish);
+                  resolve();
+                };
+                clip.videoEl.addEventListener("seeked", finish, { once: true });
+                setTimeout(finish, 320);
+                try {
+                  clip.videoEl.currentTime = targetVidT;
+                } catch {
+                  finish();
+                }
+              });
+            }
+          }
           renderCompositeFrame({
             sceneIndex,
             tSec,
@@ -3338,6 +3844,12 @@ async function initStudio() {
     }
     const elKeyEl = document.getElementById("elevenlabsApiKeyInput");
     if (elKeyEl) elKeyEl.value = keys.elevenlabsApiKey;
+    const aiProvEl = document.getElementById("aiProviderSelect");
+    if (aiProvEl) aiProvEl.value = keys.aiProvider || "auto";
+    const sumModelEl = document.getElementById("sumopodModelSelect");
+    if (sumModelEl) sumModelEl.value = keys.sumopodModel || "auto";
+    const sumKeyEl = document.getElementById("sumopodApiKeyInput");
+    if (sumKeyEl) sumKeyEl.value = keys.sumopodApiKey;
     document.getElementById("geminiApiKeyInput").value = keys.geminiApiKey;
     const pinInp = document.getElementById("appAccessPinInput");
     if (pinInp) pinInp.value = keys.accessPin;
@@ -3347,9 +3859,47 @@ async function initStudio() {
     if (serverConfig.geminiCatalog) {
       populateGeminiModelsUI(serverConfig.geminiCatalog);
     }
-    if (serverConfig.hasGeminiEnvKey || keys.geminiApiKey) {
+    if (serverConfig.trainedScriptSummary) {
+      renderScriptTrainerUI(serverConfig.trainedScriptSummary);
+    }
+    if (serverConfig.hasGeminiEnvKey || keys.geminiApiKey || serverConfig.hasSumopodEnvKey || keys.sumopodApiKey) {
       syncLiveGeminiModels(true);
     }
+
+    if (serverConfig.gpuWorker) {
+      gpuWorkerState = {
+        online: Boolean(serverConfig.gpuWorker.online),
+        worker: serverConfig.gpuWorker,
+        checkpoints: serverConfig.gpuWorker.checkpoints || [],
+        loras: serverConfig.gpuWorker.loras || [],
+        motionLoras: serverConfig.gpuWorker.motionLoras || []
+      };
+      if (serverConfig.gpuWorker.online && serverConfig.gpuWorker.tunnelUrl) {
+        localStorage.setItem("maou_comfy_url", serverConfig.gpuWorker.tunnelUrl);
+      }
+      renderGpuWorkerHud(gpuWorkerState);
+    }
+
+    const autoLoraCb = document.getElementById("toggleAutoComfyLora");
+    if (autoLoraCb) {
+      autoLoraCb.checked = localStorage.getItem("maou_comfy_auto") === "true";
+    }
+    const scopeSel = document.getElementById("comfyLoraScopeSelect");
+    if (scopeSel) {
+      scopeSel.value = localStorage.getItem("maou_comfy_scope") || "hook_climax";
+    }
+    const strInp = document.getElementById("comfyLoraStrengthInput");
+    const strVal = document.getElementById("comfyLoraStrengthVal");
+    if (strInp) strInp.value = String(keys.comfyLoraStrength || 0.72);
+    if (strVal) strVal.textContent = String(keys.comfyLoraStrength || 0.72);
+    const charLockCb = document.getElementById("toggleComfyCharLock");
+    if (charLockCb) charLockCb.checked = keys.comfyCharLock;
+
+    const cachedManual = localStorage.getItem("maou_comfy_url") || "";
+    refreshGpuWorkerStatus({
+      comfyUrlOverride: serverConfig?.gpuWorker?.online ? "" : cachedManual,
+      quick: false
+    });
 
     updateVoiceStatusUI(keys);
   } catch { }
@@ -3363,6 +3913,7 @@ async function initStudio() {
   }
 
   try {
+    const { Maou3DStage } = await import("/scene3d.js");
     stage3d = new Maou3DStage(canvas.width, canvas.height);
     stage3dReady = true;
   } catch (err) {
@@ -3390,6 +3941,11 @@ async function initStudio() {
   startRenderLoop();
   renderWorkflowUI(promptWorkflow.getSnapshot());
   fetchDirectorBrain();
+
+  setInterval(() => {
+    if (document.hidden) return;
+    refreshGpuWorkerStatus({ quick: true });
+  }, 45000);
 
   // Always start with an empty prompt column ready for user input
   simplePromptInput.value = "";
@@ -3639,29 +4195,219 @@ document.getElementById("syncGeminiModelsBtn")?.addEventListener("click", () => 
   syncLiveGeminiModels(false);
 });
 
+document.getElementById("syncSumopodModelsBtn")?.addEventListener("click", () => {
+  syncLiveGeminiModels(false);
+});
+
+document.getElementById("trainScriptAiBtn")?.addEventListener("click", async () => {
+  const btn = document.getElementById("trainScriptAiBtn");
+  const statusBox = document.getElementById("scriptTrainStatusBox");
+  const focusInput = document.getElementById("scriptTrainFocusInput");
+  const keys = getLocalKeys();
+  const typedSumKey = document.getElementById("sumopodApiKeyInput")?.value.trim() || keys.sumopodApiKey;
+  const typedSumModel = document.getElementById("sumopodModelSelect")?.value || keys.sumopodModel;
+  const typedGemKey = document.getElementById("geminiApiKeyInput")?.value.trim() || keys.geminiApiKey;
+
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Mendistilasi DeepSeek V4.1 → AI Gratis...";
+  }
+  if (statusBox) {
+    statusBox.textContent =
+      "Menyerap aturan Naskah Anime, Dialog Sarkas Raja Iblis & Coding Pipeline 2D/3D dari Sumopod, lalu menguji AI Gratis Gemini...";
+  }
+
+  try {
+    const resp = await fetch("/api/script-train", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sumopodApiKey: typedSumKey,
+        sumopodModel: typedSumModel === "auto" ? "" : typedSumModel,
+        geminiApiKey: typedGemKey,
+        extraFocus: focusInput?.value.trim() || ""
+      })
+    });
+    const data = await resp.json();
+    if (data?.summary) renderScriptTrainerUI(data.summary);
+
+    if (!data?.ok) {
+      if (statusBox) statusBox.textContent = `⚠️ ${data?.error || "Gagal melatih AI Gratis dari Sumopod."}`;
+      return;
+    }
+
+    const ev = data.studentEvaluation;
+    const evalMsg = ev?.ok
+      ? ` • Tes AI Gratis (${ev.studentModel}): skor ${ev.score}% ("${String(ev.sampleHook || "").slice(0, 95)}...")`
+      : "";
+    if (statusBox) {
+      statusBox.textContent = `✅ Selesai dalam ${(Number(data.teacherElapsedMs || 0) / 1000).toFixed(1)}d! Guru: ${data.teacherModel} → tersimpan ${data.summary?.goldenExemplarCount || 0} contoh emas naskah & ${data.summary?.directorExemplarCount || 0} blueprint animasi${evalMsg}`;
+    }
+  } catch (err) {
+    if (statusBox) statusBox.textContent = `⚠️ Error pelatihan: ${err.message}`;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "🎓 Latih AI Gratis dari Sumopod Sekarang";
+    }
+  }
+});
+
+document.getElementById("gpuStatusPill")?.addEventListener("click", () => {
+  const card = document.getElementById("gpuQuotaCard");
+  const det = document.getElementById("gpuQuickControlsDetails");
+  if (det) det.open = true;
+  card?.scrollIntoView({ behavior: "smooth", block: "center" });
+});
+
+document.getElementById("toggleAutoComfyLora")?.addEventListener("change", (e) => {
+  localStorage.setItem("maou_comfy_auto", e.target.checked ? "true" : "false");
+});
+
+document.getElementById("comfyLoraScopeSelect")?.addEventListener("change", (e) => {
+  localStorage.setItem("maou_comfy_scope", e.target.value || "hook_climax");
+});
+
+document.getElementById("quickComfyLoraSelect")?.addEventListener("change", (e) => {
+  const val = e.target.value || "auto";
+  localStorage.setItem("maou_comfy_lora", val);
+  const sSel = document.getElementById("comfyLoraSelect");
+  if (sSel) sSel.value = val;
+});
+
+document.getElementById("comfyLoraStrengthInput")?.addEventListener("input", (e) => {
+  const val = e.target.value || "0.72";
+  const lbl = document.getElementById("comfyLoraStrengthVal");
+  if (lbl) lbl.textContent = val;
+});
+
+document.getElementById("quickConnectGpuBtn")?.addEventListener("click", async () => {
+  const btn = document.getElementById("quickConnectGpuBtn");
+  const url = document.getElementById("quickComfyUrlInput")?.value.trim() || "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳...";
+  }
+  try {
+    const st = await refreshGpuWorkerStatus({
+      comfyUrlOverride: url,
+      quick: false,
+      registerManual: Boolean(url)
+    });
+    if (!st?.online && url) {
+      alert(st?.error || "Gagal tersambung ke URL tersebut. Pastikan Sel 4 Kaggle/Colab sedang berjalan.");
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "🔌 Cek";
+    }
+  }
+});
+
+document.getElementById("testComfyGpuBtn")?.addEventListener("click", async () => {
+  const btn = document.getElementById("testComfyGpuBtn");
+  const url = document.getElementById("comfyUrlInput")?.value.trim() || "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳...";
+  }
+  try {
+    await refreshGpuWorkerStatus({
+      comfyUrlOverride: url,
+      quick: false,
+      registerManual: Boolean(url)
+    });
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "🔄 Scan";
+    }
+  }
+});
+
+document.getElementById("saveQuotaCalBtn")?.addEventListener("click", async () => {
+  const btn = document.getElementById("saveQuotaCalBtn");
+  const remRaw = document.getElementById("calRemainingHoursInput")?.value;
+  const resetDaysRaw = document.getElementById("calResetDaysInput")?.value;
+  if (remRaw === "" && resetDaysRaw === "") {
+    alert("Isi Sisa Jam Kaggle atau perkiraan Reset (hari) terlebih dahulu.");
+    return;
+  }
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳...";
+  }
+  try {
+    const resp = await fetch("/api/comfy-lora", {
+      method: "POST",
+      headers: buildDirectorHeaders(),
+      body: JSON.stringify({
+        action: "calibrate_quota",
+        weeklyRemainingHours: remRaw !== "" ? Number(remRaw) : undefined,
+        resetInHours: resetDaysRaw !== "" ? Number(resetDaysRaw) * 24 : undefined
+      })
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) throw new Error(data.error || "Gagal sinkronisasi limit.");
+    gpuWorkerState = { ...gpuWorkerState, worker: data.worker };
+    renderGpuWorkerHud(gpuWorkerState);
+  } catch (err) {
+    alert("Kalibrasi gagal: " + err.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "💾 Sync";
+    }
+  }
+});
+
 document.getElementById("saveSettingsBtn").addEventListener("click", () => {
   const voiceMode = document.getElementById("voiceModeSelect")?.value || "free:maou_overlord";
   const voiceId = document.getElementById("elevenlabsVoiceIdInput")?.value.trim() || "nPczCjzI2devNBz1zQrb";
   const elKey = document.getElementById("elevenlabsApiKeyInput")?.value.trim() || "";
+  const aiProv = document.getElementById("aiProviderSelect")?.value || "auto";
+  const sumModel = document.getElementById("sumopodModelSelect")?.value || "auto";
+  const sumKey = document.getElementById("sumopodApiKeyInput")?.value.trim() || "";
   const gemKey = document.getElementById("geminiApiKeyInput").value.trim();
   const gemTextModel = document.getElementById("geminiTextModelSelect")?.value || "auto";
   const gemImageModel = document.getElementById("geminiImageModelSelect")?.value || "auto";
   const gemTtsModel = document.getElementById("geminiTtsModelSelect")?.value || "auto";
+  const comfyUrl = document.getElementById("comfyUrlInput")?.value.trim() || "";
+  const comfyCkpt = document.getElementById("comfyCheckpointSelect")?.value || "";
+  const comfyLora = document.getElementById("comfyLoraSelect")?.value || "auto";
+  const comfyMotionLora = document.getElementById("comfyMotionLoraSelect")?.value || "auto";
+  const comfyStrength = document.getElementById("comfyLoraStrengthInput")?.value || "0.72";
+  const comfyCharLock = document.getElementById("toggleComfyCharLock")?.checked !== false;
   const pinVal = document.getElementById("appAccessPinInput")?.value.trim() || "";
 
   localStorage.setItem("maou_voice_mode", voiceMode);
   localStorage.setItem("maou_el_voice", voiceId);
   localStorage.setItem("maou_el_key", elKey);
+  localStorage.setItem("maou_ai_provider", aiProv);
+  localStorage.setItem("maou_sumopod_model", sumModel);
+  if (sumKey) localStorage.setItem("maou_sumopod_key", sumKey);
+  else localStorage.removeItem("maou_sumopod_key");
   localStorage.setItem("maou_gemini_key", gemKey);
   localStorage.setItem("maou_gemini_text_model", gemTextModel);
   localStorage.setItem("maou_gemini_image_model", gemImageModel);
   localStorage.setItem("maou_gemini_tts_model", gemTtsModel);
+  if (comfyUrl) localStorage.setItem("maou_comfy_url", comfyUrl);
+  localStorage.setItem("maou_comfy_ckpt", comfyCkpt);
+  localStorage.setItem("maou_comfy_lora", comfyLora);
+  localStorage.setItem("maou_comfy_motion_lora", comfyMotionLora);
+  localStorage.setItem("maou_comfy_lora_strength", comfyStrength);
+  localStorage.setItem("maou_comfy_char_lock", comfyCharLock ? "true" : "false");
   if (pinVal) localStorage.setItem("maou_access_pin", pinVal);
   else localStorage.removeItem("maou_access_pin");
   const brainPinInp = document.getElementById("brainAccessPinInput");
   if (brainPinInp) brainPinInp.value = pinVal;
 
   updateVoiceStatusUI();
+  if (sumKey) syncLiveGeminiModels(true);
+  if (comfyUrl) {
+    refreshGpuWorkerStatus({ comfyUrlOverride: comfyUrl, quick: false, registerManual: true });
+  }
 
   activeElevenlabsVoiceId = "";
   sceneAudioBuffers.clear();

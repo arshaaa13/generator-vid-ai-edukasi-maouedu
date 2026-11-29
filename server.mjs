@@ -31,6 +31,21 @@ import {
 import { getTrainedVoiceProfile } from "./lib/voice-ai/gemini-tts-engine.js";
 import { calibrateFreeVoiceProfile } from "./lib/voice-ai/voice-trainer.js";
 import { fetchLiveGeminiModels, getBuiltinGeminiCatalog } from "./lib/video-ai/gemini-models.js";
+import { collectSumopodKeys, fetchSumopodModels } from "./lib/video-ai/sumopod-client.js";
+import {
+  getTrainedScriptSummary,
+  trainFreeScriptAiFromSumopod
+} from "./lib/video-ai/script-trainer.js";
+import {
+  calibrateWorkerQuota,
+  computeQuotaSnapshot,
+  getComfyWorkerStatus,
+  loadWorkerRegistry,
+  pollComfyLoraClipJob,
+  registerOrHeartbeatWorker,
+  startComfyLoraClipJob,
+  verifyWorkerBridgeAuth
+} from "./lib/video-ai/comfyui-lora-adapter.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -67,7 +82,7 @@ function sendJson(res, status, data) {
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Headers": "Content-Type, X-Access-Pin"
+    "Access-Control-Allow-Headers": "Content-Type, X-Access-Pin, X-Bridge-Secret"
   });
   res.end(JSON.stringify(data));
 }
@@ -87,13 +102,19 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(204, {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, X-Access-Pin"
+      "Access-Control-Allow-Headers": "Content-Type, X-Access-Pin, X-Bridge-Secret"
     });
     return res.end();
   }
 
   try {
     if (pathname === "/api/config" && req.method === "GET") {
+      const workerState = await loadWorkerRegistry();
+      const lastHbMs = Date.parse(workerState.lastHeartbeatAt || "");
+      const recentlyAlive = Boolean(
+        workerState.tunnelUrl && Number.isFinite(lastHbMs) && Date.now() - lastHbMs < 150000
+      );
+      const hasSumopodEnvKey = collectSumopodKeys().length > 0;
       return sendJson(res, 200, {
         elevenlabsVoiceId: process.env.ELEVENLABS_VOICE_ID || CHARACTER_BIBLE.defaultVoiceId,
         defaultVoiceProvider: CHARACTER_BIBLE.defaultVoiceProvider || "gemini_free",
@@ -102,15 +123,86 @@ const server = http.createServer(async (req, res) => {
         geminiCatalog: getBuiltinGeminiCatalog(),
         hasElevenlabsEnvKey: Boolean(process.env.ELEVENLABS_API_KEY),
         hasGeminiEnvKey: Boolean(process.env.GEMINI_API_KEY),
+        hasSumopodEnvKey,
+        defaultSumopodModel: process.env.SUMOPOD_MODEL || "deepseek-v4.1-flash-1017",
+        defaultAiProvider: process.env.DEFAULT_AI_PROVIDER || "auto",
+        trainedScriptSummary: getTrainedScriptSummary(),
         enableVeoHeroShots: isVeoHeroEnabled(),
+        gpuWorker: {
+          ...computeQuotaSnapshot(workerState, { online: recentlyAlive }),
+          checkpoints: workerState.availableCheckpoints || [],
+          loras: workerState.availableLoras || [],
+          motionLoras: workerState.availableMotionLoras || []
+        },
         styleAnchors: getStyleAnchorsStatus(),
         character: CHARACTER_BIBLE
       });
     }
 
+    if (pathname === "/api/comfy-lora") {
+      if (req.method === "GET") {
+        const comfyUrl = parsedUrl.searchParams.get("comfyUrl") || "";
+        const quick = parsedUrl.searchParams.get("quick") === "1";
+        return sendJson(res, 200, await getComfyWorkerStatus({ comfyUrlOverride: comfyUrl, quick }));
+      }
+      if (req.method === "POST") {
+        const body = await readJsonBody(req);
+        const action = String(body?.action || "status").trim().toLowerCase();
+        if (action === "register" || action === "heartbeat" || action === "calibrate_quota") {
+          const auth = verifyWorkerBridgeAuth(req, body);
+          if (!auth.ok) return sendJson(res, auth.status || 401, { ok: false, error: auth.error });
+          if (action === "calibrate_quota") {
+            return sendJson(res, 200, await calibrateWorkerQuota(body));
+          }
+          return sendJson(res, 200, await registerOrHeartbeatWorker({ ...body, action }));
+        }
+        if (action === "status") {
+          return sendJson(
+            res,
+            200,
+            await getComfyWorkerStatus({
+              comfyUrlOverride: body?.comfyUrl || "",
+              quick: Boolean(body?.quick)
+            })
+          );
+        }
+        if (action === "poll") {
+          return sendJson(
+            res,
+            200,
+            await pollComfyLoraClipJob({
+              promptId: body?.promptId || "",
+              comfyUrl: body?.comfyUrl || ""
+            })
+          );
+        }
+        if (action === "start") {
+          return sendJson(
+            res,
+            200,
+            await startComfyLoraClipJob({
+              comfyUrl: body?.comfyUrl || "",
+              scene: body?.scene || {},
+              topic: body?.topic || "",
+              checkpointName: body?.checkpointName || "",
+              loraName: body?.loraName || "auto",
+              loraStrength: body?.loraStrength ?? 0.72,
+              motionLoraName: body?.motionLoraName || "auto",
+              useCharacterLock: body?.useCharacterLock !== false
+            })
+          );
+        }
+        return sendJson(res, 400, { ok: false, error: `Action tidak dikenal: ${action}` });
+      }
+    }
+
     if (pathname === "/api/models" && (req.method === "GET" || req.method === "POST")) {
       const body = req.method === "POST" ? await readJsonBody(req) : {};
-      return sendJson(res, 200, await fetchLiveGeminiModels(body?.geminiApiKey || ""));
+      const [geminiRes, sumopodRes] = await Promise.all([
+        fetchLiveGeminiModels(body?.geminiApiKey || ""),
+        fetchSumopodModels(body?.sumopodApiKey || "", { forceRefresh: req.method === "POST" })
+      ]);
+      return sendJson(res, 200, { ...geminiRes, sumopod: sumopodRes });
     }
 
     if (pathname === "/api/analyze-tiktok" && req.method === "POST") {
@@ -130,7 +222,10 @@ const server = http.createServer(async (req, res) => {
         prompt,
         referenceUrl: body?.referenceUrl || "",
         geminiApiKey: body?.geminiApiKey || "",
-        geminiModel: body?.geminiModel || ""
+        geminiModel: body?.geminiModel || "",
+        sumopodApiKey: body?.sumopodApiKey || "",
+        sumopodModel: body?.sumopodModel || "",
+        aiProvider: body?.aiProvider || "auto"
       });
       return sendJson(res, 200, result);
     }
@@ -147,7 +242,10 @@ const server = http.createServer(async (req, res) => {
         title: body?.title || topic,
         scenes,
         geminiApiKey: body?.geminiApiKey || "",
-        geminiModel: body?.geminiModel || ""
+        geminiModel: body?.geminiModel || "",
+        sumopodApiKey: body?.sumopodApiKey || "",
+        sumopodModel: body?.sumopodModel || "",
+        aiProvider: body?.aiProvider || "auto"
       });
       return sendJson(res, 200, result);
     }
@@ -164,6 +262,9 @@ const server = http.createServer(async (req, res) => {
         scenes,
         geminiApiKey: body?.geminiApiKey || "",
         geminiModel: body?.geminiModel || "",
+        sumopodApiKey: body?.sumopodApiKey || "",
+        sumopodModel: body?.sumopodModel || "",
+        aiProvider: body?.aiProvider || "auto",
         styleMemoryHints: Array.isArray(body?.styleMemoryHints) ? body.styleMemoryHints : []
       });
       return sendJson(res, 200, result);
@@ -225,7 +326,10 @@ const server = http.createServer(async (req, res) => {
         scene: body.scene || {},
         topic: body.topic || "",
         geminiApiKey: body.geminiApiKey || "",
-        geminiModel: body.geminiModel || ""
+        geminiModel: body.geminiModel || "",
+        sumopodApiKey: body.sumopodApiKey || "",
+        sumopodModel: body.sumopodModel || "",
+        aiProvider: body.aiProvider || "auto"
       });
       return sendJson(res, 200, result);
     }
@@ -326,6 +430,22 @@ const server = http.createServer(async (req, res) => {
         customVoiceProfile: body.customVoiceProfile || null
       });
       return sendJson(res, 200, result);
+    }
+
+    if (pathname === "/api/script-train") {
+      if (req.method === "GET") {
+        return sendJson(res, 200, { ok: true, summary: getTrainedScriptSummary() });
+      }
+      if (req.method === "POST") {
+        const body = await readJsonBody(req);
+        const result = await trainFreeScriptAiFromSumopod({
+          sumopodApiKey: body?.sumopodApiKey || "",
+          sumopodModel: body?.sumopodModel || "",
+          geminiApiKey: body?.geminiApiKey || "",
+          extraFocus: body?.extraFocus || ""
+        });
+        return sendJson(res, 200, result);
+      }
     }
 
     if (pathname === "/api/voice-train" && req.method === "POST") {

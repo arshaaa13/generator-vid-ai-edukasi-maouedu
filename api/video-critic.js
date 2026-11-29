@@ -16,7 +16,10 @@ export async function POST(request) {
       scene: body.scene || {},
       topic: body.topic || "",
       geminiApiKey: body.geminiApiKey || "",
-      geminiModel: body.geminiModel || ""
+      geminiModel: body.geminiModel || "",
+      sumopodApiKey: body.sumopodApiKey || "",
+      sumopodModel: body.sumopodModel || "",
+      aiProvider: body.aiProvider || "auto"
     });
 
     return Response.json(result);
