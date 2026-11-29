@@ -15,7 +15,8 @@ export async function POST(request) {
       blueprint: body.blueprint || null,
       scene: body.scene || {},
       topic: body.topic || "",
-      geminiApiKey: body.geminiApiKey || ""
+      geminiApiKey: body.geminiApiKey || "",
+      geminiModel: body.geminiModel || ""
     });
 
     return Response.json(result);

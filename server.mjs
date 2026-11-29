@@ -30,6 +30,7 @@ import {
 } from "./lib/video-ai/director-brain.js";
 import { getTrainedVoiceProfile } from "./lib/voice-ai/gemini-tts-engine.js";
 import { calibrateFreeVoiceProfile } from "./lib/voice-ai/voice-trainer.js";
+import { fetchLiveGeminiModels, getBuiltinGeminiCatalog } from "./lib/video-ai/gemini-models.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -98,12 +99,18 @@ const server = http.createServer(async (req, res) => {
         defaultVoiceProvider: CHARACTER_BIBLE.defaultVoiceProvider || "gemini_free",
         defaultFreePreset: CHARACTER_BIBLE.defaultFreePreset || "maou_overlord",
         trainedVoiceProfile: getTrainedVoiceProfile(),
+        geminiCatalog: getBuiltinGeminiCatalog(),
         hasElevenlabsEnvKey: Boolean(process.env.ELEVENLABS_API_KEY),
         hasGeminiEnvKey: Boolean(process.env.GEMINI_API_KEY),
         enableVeoHeroShots: isVeoHeroEnabled(),
         styleAnchors: getStyleAnchorsStatus(),
         character: CHARACTER_BIBLE
       });
+    }
+
+    if (pathname === "/api/models" && (req.method === "GET" || req.method === "POST")) {
+      const body = req.method === "POST" ? await readJsonBody(req) : {};
+      return sendJson(res, 200, await fetchLiveGeminiModels(body?.geminiApiKey || ""));
     }
 
     if (pathname === "/api/analyze-tiktok" && req.method === "POST") {
@@ -122,7 +129,8 @@ const server = http.createServer(async (req, res) => {
       const result = await generateScriptFromPrompt({
         prompt,
         referenceUrl: body?.referenceUrl || "",
-        geminiApiKey: body?.geminiApiKey || ""
+        geminiApiKey: body?.geminiApiKey || "",
+        geminiModel: body?.geminiModel || ""
       });
       return sendJson(res, 200, result);
     }
@@ -138,7 +146,8 @@ const server = http.createServer(async (req, res) => {
         topic,
         title: body?.title || topic,
         scenes,
-        geminiApiKey: body?.geminiApiKey || ""
+        geminiApiKey: body?.geminiApiKey || "",
+        geminiModel: body?.geminiModel || ""
       });
       return sendJson(res, 200, result);
     }
@@ -154,6 +163,7 @@ const server = http.createServer(async (req, res) => {
         title: body?.title || "",
         scenes,
         geminiApiKey: body?.geminiApiKey || "",
+        geminiModel: body?.geminiModel || "",
         styleMemoryHints: Array.isArray(body?.styleMemoryHints) ? body.styleMemoryHints : []
       });
       return sendJson(res, 200, result);
@@ -214,7 +224,8 @@ const server = http.createServer(async (req, res) => {
         blueprint: body.blueprint || null,
         scene: body.scene || {},
         topic: body.topic || "",
-        geminiApiKey: body.geminiApiKey || ""
+        geminiApiKey: body.geminiApiKey || "",
+        geminiModel: body.geminiModel || ""
       });
       return sendJson(res, 200, result);
     }
@@ -311,6 +322,7 @@ const server = http.createServer(async (req, res) => {
         voicePreset: body.voicePreset || "maou_overlord",
         phase: body.phase || "JADI",
         geminiApiKey: body.geminiApiKey || "",
+        geminiTtsModel: body.geminiTtsModel || "",
         customVoiceProfile: body.customVoiceProfile || null
       });
       return sendJson(res, 200, result);

@@ -281,6 +281,38 @@
           <input type="password" id="elevenlabsApiKeyInput" placeholder="sk_..." />
         </div>
 
+        <div class="brain-section" id="geminiModelsBox">
+          <div class="brain-section-header">
+            <strong>✨ Semua Model Google Gemini (Auto Router &amp; Pilih Manual)</strong>
+            <span id="geminiModelsCountBadge" class="badge badge-gold">60+ Model</span>
+          </div>
+
+          <label class="field-label" style="margin-top:4px;">🧠 Model Teks, Riset, Sutradara 2D/3D &amp; Vision QC</label>
+          <select id="geminiTextModelSelect" style="width:100%;padding:8px 10px;border-radius:8px;background:#0f172a;color:#f8fafc;border:1px solid rgba(255,255,255,0.16);margin-bottom:6px;">
+            <option value="auto">⚡ Auto Smart Router (Semua Model Gemini Aktif)</option>
+          </select>
+
+          <label class="field-label">🎙️ Model Suara Gratis (Gemini TTS)</label>
+          <select id="geminiTtsModelSelect" style="width:100%;padding:8px 10px;border-radius:8px;background:#0f172a;color:#f8fafc;border:1px solid rgba(255,255,255,0.16);margin-bottom:6px;">
+            <option value="auto">⚡ Auto Rotasi 5 Model TTS (Anti-Limit)</option>
+          </select>
+
+          <label class="field-label">🖼️ Model Gambar / Cutaway (Nano Banana / Image)</label>
+          <select id="geminiImageModelSelect" style="width:100%;padding:8px 10px;border-radius:8px;background:#0f172a;color:#f8fafc;border:1px solid rgba(255,255,255,0.16);margin-bottom:6px;">
+            <option value="auto">⚡ Auto Semua 8 Model Nano Banana / Image</option>
+          </select>
+
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:4px;">
+            <button type="button" class="btn btn-secondary btn-sm" id="syncGeminiModelsBtn">🔄 Sync Live Semua Model dari API Gemini</button>
+            <span id="geminiModelsSyncStatus" class="field-hint">Termasuk Gemini 4, 3.x, Omni, Gemma 4, Nano Banana, TTS &amp; Lyria</span>
+          </div>
+
+          <details id="geminiAllModelsDetails" style="margin-top:6px;">
+            <summary style="cursor:pointer;font-size:0.78rem;color:#fde68a;font-weight:700;">📋 Lihat Daftar Lengkap Semua Model Gemini di API Key Ini</summary>
+            <div id="geminiAllModelsListBox" class="field-hint" style="margin-top:6px;max-height:160px;overflow-y:auto;padding:8px;border-radius:8px;background:rgba(9,10,15,0.65);border:1px solid rgba(255,255,255,0.1);line-height:1.5;"></div>
+          </details>
+        </div>
+
         <div class="field-group">
           <label class="field-label">✨ Gemini API Key (Opsional — atau set `GEMINI_API_KEY` di Vercel Env Vars)</label>
           <input type="password" id="geminiApiKeyInput" placeholder="AIzaSy..." />

@@ -16,6 +16,7 @@ export async function POST(request) {
       title: body?.title || "",
       scenes,
       geminiApiKey: body?.geminiApiKey || "",
+      geminiModel: body?.geminiModel || "",
       styleMemoryHints: Array.isArray(body?.styleMemoryHints) ? body.styleMemoryHints : []
     });
 

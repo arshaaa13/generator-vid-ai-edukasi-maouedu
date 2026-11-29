@@ -16,6 +16,7 @@ export async function POST(request) {
       voicePreset: body?.voicePreset || "maou_overlord",
       phase: body?.phase || "JADI",
       geminiApiKey: body?.geminiApiKey || "",
+      geminiTtsModel: body?.geminiTtsModel || "",
       customVoiceProfile: body?.customVoiceProfile || null
     });
 

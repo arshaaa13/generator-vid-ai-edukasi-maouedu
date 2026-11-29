@@ -16,7 +16,8 @@ export async function POST(request) {
       topic,
       title: body?.title || topic,
       scenes,
-      geminiApiKey: body?.geminiApiKey || ""
+      geminiApiKey: body?.geminiApiKey || "",
+      geminiModel: body?.geminiModel || ""
     });
 
     return Response.json(result);

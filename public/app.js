@@ -160,8 +160,111 @@ function getLocalKeys() {
       localStorage.getItem("maou_el_voice") || serverConfig.elevenlabsVoiceId || "nPczCjzI2devNBz1zQrb",
     elevenlabsApiKey: localStorage.getItem("maou_el_key") || "",
     geminiApiKey: localStorage.getItem("maou_gemini_key") || "",
+    geminiTextModel: localStorage.getItem("maou_gemini_text_model") || "auto",
+    geminiImageModel: localStorage.getItem("maou_gemini_image_model") || "auto",
+    geminiTtsModel: localStorage.getItem("maou_gemini_tts_model") || "auto",
     accessPin: localStorage.getItem("maou_access_pin") || ""
   };
+}
+
+function populateGeminiModelsUI(catalog) {
+  if (!catalog || !catalog.categories) return;
+  const keys = getLocalKeys();
+  const badge = document.getElementById("geminiModelsCountBadge");
+  if (badge) {
+    const srcLabel = catalog.source === "live_api" ? "Live API" : "Katalog";
+    badge.textContent = `${catalog.total || 0} Model (${srcLabel})`;
+  }
+
+  const fillSelect = (elId, items, defaultLabel, currentVal) => {
+    const sel = document.getElementById(elId);
+    if (!sel) return;
+    sel.innerHTML = "";
+    const autoOpt = document.createElement("option");
+    autoOpt.value = "auto";
+    autoOpt.textContent = defaultLabel;
+    sel.appendChild(autoOpt);
+
+    const groups = new Map();
+    for (const m of items || []) {
+      const gName = m.group || "Gemini";
+      if (!groups.has(gName)) groups.set(gName, []);
+      groups.get(gName).push(m);
+    }
+    for (const [gName, list] of groups.entries()) {
+      const og = document.createElement("optgroup");
+      og.label = gName;
+      for (const m of list) {
+        const opt = document.createElement("option");
+        opt.value = m.id;
+        opt.textContent = m.label && m.label !== m.id ? `${m.label} [${m.id}]` : m.id;
+        og.appendChild(opt);
+      }
+      sel.appendChild(og);
+    }
+    sel.value = Array.from(sel.options).some((o) => o.value === currentVal) ? currentVal : "auto";
+  };
+
+  const cats = catalog.categories;
+  fillSelect("geminiTextModelSelect", cats.text, `⚡ Auto Smart Router (${(cats.text || []).length} Model Teks/Vision)`, keys.geminiTextModel);
+  fillSelect("geminiTtsModelSelect", cats.tts, `⚡ Auto Rotasi (${(cats.tts || []).length} Model TTS Anti-Limit)`, keys.geminiTtsModel);
+  fillSelect("geminiImageModelSelect", cats.image, `⚡ Auto (${(cats.image || []).length} Model Nano Banana / Image)`, keys.geminiImageModel);
+
+  const listBox = document.getElementById("geminiAllModelsListBox");
+  if (listBox) {
+    const sections = [
+      ["🧠 Teks / Naskah / Sutradara / Vision", cats.text],
+      ["🖼️ Gambar / Nano Banana", cats.image],
+      ["🎙️ Suara Gratis (Gemini TTS)", cats.tts],
+      ["🎵 Musik (Lyria)", cats.music],
+      ["🔬 Research, Live Audio, Genie 4 & Embedding", cats.specialized]
+    ];
+    listBox.innerHTML = sections
+      .filter(([, arr]) => Array.isArray(arr) && arr.length)
+      .map(
+        ([title, arr]) =>
+          `<div style="margin-bottom:6px;"><strong style="color:#fde68a;">${title} (${arr.length}):</strong><br/>${arr
+            .map((m) => `<code style="margin-right:4px;display:inline-block;">${escapeHtml(m.id)}</code>`)
+            .join(" ")}</div>`
+      )
+      .join("");
+  }
+}
+
+async function syncLiveGeminiModels(silent = false) {
+  const btn = document.getElementById("syncGeminiModelsBtn");
+  const st = document.getElementById("geminiModelsSyncStatus");
+  if (btn && !silent) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Sinkronisasi dari Gemini API...";
+  }
+  try {
+    const keys = getLocalKeys();
+    const typedKey = document.getElementById("geminiApiKeyInput")?.value.trim() || keys.geminiApiKey;
+    const resp = await fetch("/api/models", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ geminiApiKey: typedKey })
+    });
+    const data = await resp.json();
+    if (data?.categories) {
+      serverConfig.geminiCatalog = data;
+      populateGeminiModelsUI(data);
+      if (st) {
+        st.textContent =
+          data.source === "live_api"
+            ? `✅ ${data.total} model Gemini aktif tersinkron langsung dari API key!`
+            : data.warning || `Katalog bawaan (${data.total} model) siap dipakai.`;
+      }
+    }
+  } catch (err) {
+    if (st && !silent) st.textContent = `⚠️ Gagal sync live: ${err.message}`;
+  } finally {
+    if (btn && !silent) {
+      btn.disabled = false;
+      btn.textContent = "🔄 Sync Live Semua Model dari API Gemini";
+    }
+  }
 }
 
 function updateVoiceStatusUI(keysArg = null) {
@@ -649,7 +752,8 @@ async function runAutonomousPromptBuild(promptText, autoPlayAfter = true) {
             body: JSON.stringify({
               prompt,
               referenceUrl,
-              geminiApiKey: keys.geminiApiKey
+              geminiApiKey: keys.geminiApiKey,
+              geminiModel: keys.geminiTextModel
             })
           });
           const data = await resp.json();
@@ -800,6 +904,7 @@ async function renderScenesWithAnimeMappa(singleIdx = null) {
         title: currentScript.title || "",
         scenes: targetScenes,
         geminiApiKey: keys.geminiApiKey,
+        geminiModel: keys.geminiTextModel,
         styleMemoryHints
       })
     });
@@ -1024,7 +1129,8 @@ async function runGeminiVisualCritic(targetIdx = activeSceneIndex) {
             blueprint: targetBlueprint,
             scene,
             topic: currentScript.topic || currentScript.title || "",
-            geminiApiKey: keys.geminiApiKey
+            geminiApiKey: keys.geminiApiKey,
+            geminiModel: keys.geminiTextModel
           })
         });
       }
@@ -1524,7 +1630,8 @@ async function ensureSceneAudio(index) {
           customVoiceProfile: keys.trainedVoiceProfile || null,
           voiceId: requestedVoiceId,
           elevenlabsApiKey: keys.elevenlabsApiKey,
-          geminiApiKey: keys.geminiApiKey
+          geminiApiKey: keys.geminiApiKey,
+          geminiTtsModel: keys.geminiTtsModel
         })
       });
       data = await resp.json().catch(() => ({ elevenlabsError: `HTTP ${resp.status}` }));
@@ -3237,6 +3344,13 @@ async function initStudio() {
     const brainPinInp = document.getElementById("brainAccessPinInput");
     if (brainPinInp) brainPinInp.value = keys.accessPin;
 
+    if (serverConfig.geminiCatalog) {
+      populateGeminiModelsUI(serverConfig.geminiCatalog);
+    }
+    if (serverConfig.hasGeminiEnvKey || keys.geminiApiKey) {
+      syncLiveGeminiModels(true);
+    }
+
     updateVoiceStatusUI(keys);
   } catch { }
 
@@ -3521,17 +3635,27 @@ document.getElementById("trainVoiceBtn")?.addEventListener("click", async () => 
   }
 });
 
+document.getElementById("syncGeminiModelsBtn")?.addEventListener("click", () => {
+  syncLiveGeminiModels(false);
+});
+
 document.getElementById("saveSettingsBtn").addEventListener("click", () => {
   const voiceMode = document.getElementById("voiceModeSelect")?.value || "free:maou_overlord";
   const voiceId = document.getElementById("elevenlabsVoiceIdInput")?.value.trim() || "nPczCjzI2devNBz1zQrb";
   const elKey = document.getElementById("elevenlabsApiKeyInput")?.value.trim() || "";
   const gemKey = document.getElementById("geminiApiKeyInput").value.trim();
+  const gemTextModel = document.getElementById("geminiTextModelSelect")?.value || "auto";
+  const gemImageModel = document.getElementById("geminiImageModelSelect")?.value || "auto";
+  const gemTtsModel = document.getElementById("geminiTtsModelSelect")?.value || "auto";
   const pinVal = document.getElementById("appAccessPinInput")?.value.trim() || "";
 
   localStorage.setItem("maou_voice_mode", voiceMode);
   localStorage.setItem("maou_el_voice", voiceId);
   localStorage.setItem("maou_el_key", elKey);
   localStorage.setItem("maou_gemini_key", gemKey);
+  localStorage.setItem("maou_gemini_text_model", gemTextModel);
+  localStorage.setItem("maou_gemini_image_model", gemImageModel);
+  localStorage.setItem("maou_gemini_tts_model", gemTtsModel);
   if (pinVal) localStorage.setItem("maou_access_pin", pinVal);
   else localStorage.removeItem("maou_access_pin");
   const brainPinInp = document.getElementById("brainAccessPinInput");

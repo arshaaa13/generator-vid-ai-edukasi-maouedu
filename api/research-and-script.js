@@ -11,7 +11,8 @@ export async function POST(request) {
     const result = await generateScriptFromPrompt({
       prompt,
       referenceUrl: body?.referenceUrl || "",
-      geminiApiKey: body?.geminiApiKey || ""
+      geminiApiKey: body?.geminiApiKey || "",
+      geminiModel: body?.geminiModel || ""
     });
 
     return Response.json(result);
