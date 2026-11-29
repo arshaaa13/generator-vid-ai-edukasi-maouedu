@@ -540,7 +540,8 @@ function renderGpuWorkerHud(statusPayload = null) {
   const weeklyEl = document.getElementById("gpuWeeklyLimitText");
   if (weeklyEl) {
     if (hasWeeklyLimit) {
-      weeklyEl.textContent = `Sisa ${Number(w.weeklyRemainingHours ?? w.weeklyLimitHours).toFixed(1)}j / ${w.weeklyLimitHours}j (Terpakai ${formatDurationHm(w.weeklyUsedSeconds)})`;
+      const livePrefix = w.kaggleQuotaSynced ? "🔄 Live • " : "";
+      weeklyEl.textContent = `${livePrefix}Sisa ${Number(w.weeklyRemainingHours ?? w.weeklyLimitHours).toFixed(1)}j / ${w.weeklyLimitHours}j (Terpakai ${formatDurationHm(w.weeklyUsedSeconds)})`;
     } else {
       weeklyEl.textContent = "Dinamis (Colab Free)";
     }
@@ -591,7 +592,7 @@ function renderGpuWorkerHud(statusPayload = null) {
   const bStat = String(rc.batchStatus || "").toLowerCase();
 
   if (startBtn) {
-    startBtn.disabled = bStat === "pushing" || bStat === "queued";
+    startBtn.disabled = bStat === "pushing";
     startBtn.textContent = online
       ? "🔄 Restart / Push GPU"
       : bStat === "pushing" || bStat === "queued" || bStat === "running"
@@ -599,7 +600,7 @@ function renderGpuWorkerHud(statusPayload = null) {
         : "🟢 Nyalakan GPU";
   }
   if (stopBtn) {
-    stopBtn.disabled = !online && bStat !== "stopping" && bStat !== "running" && bStat !== "queued";
+    stopBtn.disabled = !online && bStat !== "pushing" && bStat !== "stopping" && bStat !== "running" && bStat !== "queued";
     stopBtn.textContent = bStat === "stopping" ? "⏳ Mematikan..." : "🔴 Matikan GPU";
   }
   if (rcHint) {
@@ -607,7 +608,7 @@ function renderGpuWorkerHud(statusPayload = null) {
       rcHint.innerHTML = `<span style="color:#fde68a;">⏳ Perintah matikan dikirim — menghentikan ComfyUI &amp; GPU (≤20 detik)...</span>`;
     } else if (!online && (bStat === "pushing" || bStat === "queued" || bStat === "running")) {
       const kLink = rc.kaggleKernelId ? ` (<a href="https://www.kaggle.com/code/${encodeURIComponent(rc.kaggleKernelId).replace("%2F", "/")}" target="_blank" style="color:#38bdf8;">cek Kaggle</a>)` : "";
-      rcHint.innerHTML = `<span style="color:#93c5fd;">🚀 Batch GPU Kaggle status: <strong>${escapeHtml(bStat)}</strong>${kLink} — otomatis Online dalam ~2–3 menit.</span>`;
+      rcHint.innerHTML = `<span style="color:#93c5fd;">🚀 Batch GPU Kaggle status: <strong>${escapeHtml(bStat)}</strong>${kLink} — otomatis Online setelah setup &amp; download model selesai (~5–12 menit).</span>`;
     } else if (rc.failureMessage && !online) {
       rcHint.innerHTML = `<span style="color:#fca5a5;">⚠️ Kaggle gagal: ${escapeHtml(rc.failureMessage)}</span>`;
     } else if (online) {
@@ -630,7 +631,7 @@ function scheduleRemoteGpuPoll(targetExpectOnline = true) {
   let ticks = 0;
   remoteGpuPollTimer = setInterval(async () => {
     ticks++;
-    if (ticks > 30) {
+    if (ticks > 120) {
       clearInterval(remoteGpuPollTimer);
       remoteGpuPollTimer = null;
       return;
@@ -650,10 +651,14 @@ function scheduleRemoteGpuPoll(targetExpectOnline = true) {
     } catch {}
     const st = await refreshGpuWorkerStatus({ quick: true });
     const rc = st?.remoteControl || st?.worker?.remoteControl || {};
+    const bStat = String(rc.batchStatus || "").toLowerCase();
     if (targetExpectOnline && st?.online) {
       clearInterval(remoteGpuPollTimer);
       remoteGpuPollTimer = null;
       refreshGpuWorkerStatus({ quick: false });
+    } else if (targetExpectOnline && (bStat === "complete" || bStat === "error" || bStat === "cancelled")) {
+      clearInterval(remoteGpuPollTimer);
+      remoteGpuPollTimer = null;
     } else if (!targetExpectOnline && !st?.online && rc.desiredState !== "stop") {
       clearInterval(remoteGpuPollTimer);
       remoteGpuPollTimer = null;
@@ -3988,6 +3993,14 @@ async function initStudio() {
     refreshGpuWorkerStatus({
       comfyUrlOverride: serverConfig?.gpuWorker?.online ? "" : cachedManual,
       quick: false
+    }).then((st) => {
+      const rc = st?.remoteControl || {};
+      const bStat = String(rc.batchStatus || "").toLowerCase();
+      if (!st?.online && (bStat === "pushing" || bStat === "queued" || bStat === "running")) {
+        scheduleRemoteGpuPoll(true);
+      } else if (rc.desiredState === "stop" || bStat === "stopping") {
+        scheduleRemoteGpuPoll(false);
+      }
     });
 
     updateVoiceStatusUI(keys);
@@ -4465,7 +4478,7 @@ document.getElementById("remoteStartGpuBtn")?.addEventListener("click", async ()
       worker: data.worker || gpuWorkerState.worker
     };
     renderGpuWorkerHud(gpuWorkerState);
-    if (rcHint) rcHint.textContent = data.message || "Batch Kaggle dimulai — tunggu ~2-3 menit hingga Online.";
+    if (rcHint) rcHint.textContent = data.message || "Batch Kaggle dimulai — tunggu ~5–12 menit hingga Online.";
     scheduleRemoteGpuPoll(true);
   } catch (err) {
     if (rcHint) rcHint.innerHTML = `<span style="color:#fca5a5;">⚠️ ${escapeHtml(err.message)}</span>`;
