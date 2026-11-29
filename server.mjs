@@ -37,13 +37,19 @@ import {
   trainFreeScriptAiFromSumopod
 } from "./lib/video-ai/script-trainer.js";
 import {
+  ackWorkerOffline,
   calibrateWorkerQuota,
   computeQuotaSnapshot,
   getComfyWorkerStatus,
+  getRemoteKaggleStatus,
+  loadRemoteControlState,
   loadWorkerRegistry,
+  parseKaggleCredentials,
   pollComfyLoraClipJob,
   registerOrHeartbeatWorker,
   startComfyLoraClipJob,
+  startRemoteKaggleGpu,
+  stopRemoteKaggleGpu,
   verifyWorkerBridgeAuth
 } from "./lib/video-ai/comfyui-lora-adapter.js";
 
@@ -109,7 +115,11 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (pathname === "/api/config" && req.method === "GET") {
-      const workerState = await loadWorkerRegistry();
+      const [workerState, remoteControl] = await Promise.all([
+        loadWorkerRegistry(),
+        loadRemoteControlState()
+      ]);
+      const kaggleCreds = parseKaggleCredentials();
       const lastHbMs = Date.parse(workerState.lastHeartbeatAt || "");
       const recentlyAlive = Boolean(
         workerState.tunnelUrl && Number.isFinite(lastHbMs) && Date.now() - lastHbMs < 150000
@@ -124,12 +134,16 @@ const server = http.createServer(async (req, res) => {
         hasElevenlabsEnvKey: Boolean(process.env.ELEVENLABS_API_KEY),
         hasGeminiEnvKey: Boolean(process.env.GEMINI_API_KEY),
         hasSumopodEnvKey,
+        hasKaggleEnvAuth: Boolean(kaggleCreds.ok),
+        defaultKaggleUsername: kaggleCreds.username || "",
+        defaultKaggleSlug: remoteControl.kaggleKernelId || kaggleCreds.kernelId || "",
         defaultSumopodModel: process.env.SUMOPOD_MODEL || "deepseek-v4.1-flash-1017",
         defaultAiProvider: process.env.DEFAULT_AI_PROVIDER || "auto",
         trainedScriptSummary: getTrainedScriptSummary(),
         enableVeoHeroShots: isVeoHeroEnabled(),
         gpuWorker: {
           ...computeQuotaSnapshot(workerState, { online: recentlyAlive }),
+          remoteControl,
           checkpoints: workerState.availableCheckpoints || [],
           loras: workerState.availableLoras || [],
           motionLoras: workerState.availableMotionLoras || []
@@ -148,11 +162,38 @@ const server = http.createServer(async (req, res) => {
       if (req.method === "POST") {
         const body = await readJsonBody(req);
         const action = String(body?.action || "status").trim().toLowerCase();
-        if (action === "register" || action === "heartbeat" || action === "calibrate_quota") {
+        if (
+          action === "register" ||
+          action === "heartbeat" ||
+          action === "offline_ack" ||
+          action === "calibrate_quota" ||
+          action === "remote_start" ||
+          action === "remote_stop" ||
+          action === "remote_status"
+        ) {
           const auth = verifyWorkerBridgeAuth(req, body);
           if (!auth.ok) return sendJson(res, auth.status || 401, { ok: false, error: auth.error });
           if (action === "calibrate_quota") {
             return sendJson(res, 200, await calibrateWorkerQuota(body));
+          }
+          if (action === "offline_ack") {
+            return sendJson(res, 200, await ackWorkerOffline(body));
+          }
+          if (action === "remote_start") {
+            return sendJson(
+              res,
+              200,
+              await startRemoteKaggleGpu({
+                ...body,
+                webBaseUrl: body?.webBaseUrl || `http://localhost:${PORT}`
+              })
+            );
+          }
+          if (action === "remote_stop") {
+            return sendJson(res, 200, await stopRemoteKaggleGpu());
+          }
+          if (action === "remote_status") {
+            return sendJson(res, 200, await getRemoteKaggleStatus(body));
           }
           return sendJson(res, 200, await registerOrHeartbeatWorker({ ...body, action }));
         }

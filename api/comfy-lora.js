@@ -1,9 +1,13 @@
 import {
+  ackWorkerOffline,
   calibrateWorkerQuota,
   getComfyWorkerStatus,
+  getRemoteKaggleStatus,
   pollComfyLoraClipJob,
   registerOrHeartbeatWorker,
   startComfyLoraClipJob,
+  startRemoteKaggleGpu,
+  stopRemoteKaggleGpu,
   verifyWorkerBridgeAuth
 } from "../lib/video-ai/comfyui-lora-adapter.js";
 
@@ -40,7 +44,15 @@ export async function POST(request) {
     const body = await request.json().catch(() => ({}));
     const action = String(body?.action || "status").trim().toLowerCase();
 
-    if (action === "register" || action === "heartbeat" || action === "calibrate_quota") {
+    if (
+      action === "register" ||
+      action === "heartbeat" ||
+      action === "offline_ack" ||
+      action === "calibrate_quota" ||
+      action === "remote_start" ||
+      action === "remote_stop" ||
+      action === "remote_status"
+    ) {
       const auth = verifyWorkerBridgeAuth(request, body);
       if (!auth.ok) {
         return Response.json(
@@ -49,8 +61,23 @@ export async function POST(request) {
         );
       }
       if (action === "calibrate_quota") {
-        const cal = await calibrateWorkerQuota(body);
-        return Response.json(cal, { headers: corsHeaders() });
+        return Response.json(await calibrateWorkerQuota(body), { headers: corsHeaders() });
+      }
+      if (action === "offline_ack") {
+        return Response.json(await ackWorkerOffline(body), { headers: corsHeaders() });
+      }
+      if (action === "remote_start") {
+        const reqOrigin = new URL(request.url).origin;
+        return Response.json(
+          await startRemoteKaggleGpu({ ...body, webBaseUrl: body?.webBaseUrl || reqOrigin }),
+          { headers: corsHeaders() }
+        );
+      }
+      if (action === "remote_stop") {
+        return Response.json(await stopRemoteKaggleGpu(), { headers: corsHeaders() });
+      }
+      if (action === "remote_status") {
+        return Response.json(await getRemoteKaggleStatus(body), { headers: corsHeaders() });
       }
       const reg = await registerOrHeartbeatWorker({ ...body, action });
       return Response.json(reg, { headers: corsHeaders() });

@@ -163,6 +163,12 @@
           </select>
         </div>
 
+        <div class="gpu-remote-bar" style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-gold btn-sm" id="remoteStartGpuBtn" style="flex:1;" title="Nyalakan GPU Batch Kaggle langsung dari web tanpa buka website Kaggle">🟢 Nyalakan GPU</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="remoteStopGpuBtn" style="flex:1;" title="Matikan ComfyUI + Tunnel &amp; hentikan Batch Kaggle dari web agar kuota aman">🔴 Matikan GPU</button>
+        </div>
+        <div id="remoteGpuControlHint" class="field-hint" style="margin-top:4px;font-size:0.71rem;"></div>
+
         <details id="gpuQuickControlsDetails" style="margin-top:6px;">
           <summary style="cursor:pointer;font-size:0.74rem;color:#fde68a;font-weight:700;">⚙️ Pilih LoRA, Sambung Manual &amp; Kalibrasi Limit</summary>
           <div style="margin-top:6px;display:flex;flex-direction:column;gap:6px;">
@@ -479,6 +485,18 @@
             <span>🔒 Gunakan IP-Adapter Character Lock (<code>mc_default.jpg</code>)</span>
           </label>
           <div id="settingsGpuStatusLine" class="field-hint" style="margin-top:4px;"></div>
+
+          <div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.1);">
+            <label class="field-label">🎛️ Kredensial Remote Kaggle (Nyalakan / Matikan GPU dari Web)</label>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
+              <input type="text" id="kaggleUsernameInput" placeholder="Username Kaggle (cth: harsha1305)" />
+              <input type="password" id="kaggleKeyInput" placeholder="KGAT_... / key atau JSON kaggle.json" />
+            </div>
+            <input type="text" id="kaggleSlugInput" placeholder="Opsional Kernel Slug (default: username/maouedu-comfy-gpu-worker)" />
+            <small id="kaggleAuthHint" class="field-hint">
+              Ambil token di <code>kaggle.com/settings → API → Create New Token</code>, atau set <code>KAGGLE_USERNAME</code> &amp; <code>KAGGLE_KEY</code> di Vercel Env Vars.
+            </small>
+          </div>
         </div>
 
         <div class="field-group">

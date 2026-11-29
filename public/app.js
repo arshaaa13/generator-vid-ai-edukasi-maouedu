@@ -185,6 +185,9 @@ function getLocalKeys() {
     comfyMotionLora: localStorage.getItem("maou_comfy_motion_lora") || "auto",
     comfyLoraStrength: Number(localStorage.getItem("maou_comfy_lora_strength") || 0.72),
     comfyCharLock: localStorage.getItem("maou_comfy_char_lock") !== "false",
+    kaggleUsername: localStorage.getItem("maou_kaggle_user") || serverConfig.defaultKaggleUsername || "",
+    kaggleKey: localStorage.getItem("maou_kaggle_key") || "",
+    kaggleSlug: localStorage.getItem("maou_kaggle_slug") || serverConfig.defaultKaggleSlug || "",
     accessPin: localStorage.getItem("maou_access_pin") || ""
   };
 }
@@ -581,7 +584,81 @@ function renderGpuWorkerHud(statusPayload = null) {
     if (sInp && !sInp.value) sInp.value = w.tunnelUrl;
   }
 
+  const rc = payload.remoteControl || w.remoteControl || {};
+  const startBtn = document.getElementById("remoteStartGpuBtn");
+  const stopBtn = document.getElementById("remoteStopGpuBtn");
+  const rcHint = document.getElementById("remoteGpuControlHint");
+  const bStat = String(rc.batchStatus || "").toLowerCase();
+
+  if (startBtn) {
+    startBtn.disabled = bStat === "pushing" || bStat === "queued";
+    startBtn.textContent = online
+      ? "🔄 Restart / Push GPU"
+      : bStat === "pushing" || bStat === "queued" || bStat === "running"
+        ? `⏳ Booting (${bStat})...`
+        : "🟢 Nyalakan GPU";
+  }
+  if (stopBtn) {
+    stopBtn.disabled = !online && bStat !== "stopping" && bStat !== "running" && bStat !== "queued";
+    stopBtn.textContent = bStat === "stopping" ? "⏳ Mematikan..." : "🔴 Matikan GPU";
+  }
+  if (rcHint) {
+    if (bStat === "stopping" || rc.desiredState === "stop") {
+      rcHint.innerHTML = `<span style="color:#fde68a;">⏳ Perintah matikan dikirim — menghentikan ComfyUI &amp; GPU (≤20 detik)...</span>`;
+    } else if (!online && (bStat === "pushing" || bStat === "queued" || bStat === "running")) {
+      const kLink = rc.kaggleKernelId ? ` (<a href="https://www.kaggle.com/code/${encodeURIComponent(rc.kaggleKernelId).replace("%2F", "/")}" target="_blank" style="color:#38bdf8;">cek Kaggle</a>)` : "";
+      rcHint.innerHTML = `<span style="color:#93c5fd;">🚀 Batch GPU Kaggle status: <strong>${escapeHtml(bStat)}</strong>${kLink} — otomatis Online dalam ~2–3 menit.</span>`;
+    } else if (rc.failureMessage && !online) {
+      rcHint.innerHTML = `<span style="color:#fca5a5;">⚠️ Kaggle gagal: ${escapeHtml(rc.failureMessage)}</span>`;
+    } else if (online) {
+      rcHint.textContent = "Klik 🔴 Matikan GPU kapan saja untuk memutus ComfyUI & menyelamatkan kuota.";
+    } else {
+      const keys = getLocalKeys();
+      const hasKAuth = Boolean(serverConfig.hasKaggleEnvAuth || keys.kaggleKey);
+      rcHint.textContent = hasKAuth
+        ? "Token Kaggle siap — klik 🟢 Nyalakan GPU untuk menyalakan T4 langsung dari web."
+        : "Isi Token Kaggle 1x di ⚙️ API & Voice agar bisa 🟢 Nyalakan GPU langsung dari web.";
+    }
+  }
+
   populateGpuModelDropdowns(payload);
+}
+
+let remoteGpuPollTimer = null;
+function scheduleRemoteGpuPoll(targetExpectOnline = true) {
+  if (remoteGpuPollTimer) clearInterval(remoteGpuPollTimer);
+  let ticks = 0;
+  remoteGpuPollTimer = setInterval(async () => {
+    ticks++;
+    if (ticks > 30) {
+      clearInterval(remoteGpuPollTimer);
+      remoteGpuPollTimer = null;
+      return;
+    }
+    const keys = getLocalKeys();
+    try {
+      await fetch("/api/comfy-lora", {
+        method: "POST",
+        headers: buildDirectorHeaders(),
+        body: JSON.stringify({
+          action: "remote_status",
+          kaggleUsername: keys.kaggleUsername,
+          kaggleKey: keys.kaggleKey,
+          kaggleSlug: keys.kaggleSlug
+        })
+      });
+    } catch {}
+    const st = await refreshGpuWorkerStatus({ quick: true });
+    const rc = st?.remoteControl || st?.worker?.remoteControl || {};
+    if (targetExpectOnline && st?.online) {
+      clearInterval(remoteGpuPollTimer);
+      remoteGpuPollTimer = null;
+      refreshGpuWorkerStatus({ quick: false });
+    } else if (!targetExpectOnline && !st?.online && rc.desiredState !== "stop") {
+      clearInterval(remoteGpuPollTimer);
+      remoteGpuPollTimer = null;
+    }
+  }, 10000);
 }
 
 async function refreshGpuWorkerStatus({ comfyUrlOverride = "", quick = false, registerManual = false } = {}) {
@@ -610,6 +687,7 @@ async function refreshGpuWorkerStatus({ comfyUrlOverride = "", quick = false, re
     if (data?.worker) {
       gpuWorkerState = {
         online: Boolean(data.online),
+        remoteControl: data.remoteControl || data.worker?.remoteControl || null,
         worker: data.worker,
         checkpoints: data.checkpoints || [],
         loras: data.loras || [],
@@ -3895,6 +3973,16 @@ async function initStudio() {
     if (strVal) strVal.textContent = String(keys.comfyLoraStrength || 0.72);
     const charLockCb = document.getElementById("toggleComfyCharLock");
     if (charLockCb) charLockCb.checked = keys.comfyCharLock;
+    const kUserInp = document.getElementById("kaggleUsernameInput");
+    if (kUserInp) kUserInp.value = keys.kaggleUsername;
+    const kKeyInp = document.getElementById("kaggleKeyInput");
+    if (kKeyInp) kKeyInp.value = keys.kaggleKey;
+    const kSlugInp = document.getElementById("kaggleSlugInput");
+    if (kSlugInp) kSlugInp.value = keys.kaggleSlug;
+    const kAuthHint = document.getElementById("kaggleAuthHint");
+    if (kAuthHint && serverConfig.hasKaggleEnvAuth) {
+      kAuthHint.textContent = `✅ Kredensial Kaggle aktif dari Env Server (${serverConfig.defaultKaggleUsername || "siap"}) — bisa juga diganti di sini.`;
+    }
 
     const cachedManual = localStorage.getItem("maou_comfy_url") || "";
     refreshGpuWorkerStatus({
@@ -4327,6 +4415,105 @@ document.getElementById("testComfyGpuBtn")?.addEventListener("click", async () =
   }
 });
 
+document.getElementById("remoteStartGpuBtn")?.addEventListener("click", async () => {
+  const btn = document.getElementById("remoteStartGpuBtn");
+  const rcHint = document.getElementById("remoteGpuControlHint");
+  const keys = getLocalKeys();
+
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Menyalakan Kaggle...";
+  }
+  if (rcHint) rcHint.textContent = "Mengirim perintah jalankan Batch GPU ke Kaggle API...";
+
+  try {
+    const resp = await fetch("/api/comfy-lora", {
+      method: "POST",
+      headers: buildDirectorHeaders(),
+      body: JSON.stringify({
+        action: "remote_start",
+        kaggleUsername: keys.kaggleUsername,
+        kaggleKey: keys.kaggleKey,
+        kaggleSlug: keys.kaggleSlug,
+        webBaseUrl: window.location.origin
+      })
+    });
+    const data = await resp.json();
+    if (resp.status === 401) {
+      if (rcHint) {
+        rcHint.innerHTML = `<span style="color:#fde68a;">🔒 Isi <strong>App Access PIN</strong> di ⚙️ API &amp; Voice untuk mengontrol GPU dari web.</span>`;
+      }
+      settingsModal?.classList.remove("hidden");
+      document.getElementById("appAccessPinInput")?.focus();
+      return;
+    }
+    if (!resp.ok || !data?.ok) {
+      if (data?.needKaggleCredentials) {
+        if (rcHint) {
+          rcHint.innerHTML = `<span style="color:#fde68a;">🔑 Isi dulu Username &amp; Token Kaggle di <strong>⚙️ API &amp; Voice → Server GPU Kaggle</strong>!</span>`;
+        }
+        settingsModal?.classList.remove("hidden");
+        document.getElementById("kaggleUsernameInput")?.focus();
+        return;
+      }
+      throw new Error(data?.error || "Gagal menyalakan Kaggle GPU dari web.");
+    }
+    gpuWorkerState = {
+      ...gpuWorkerState,
+      online: false,
+      remoteControl: data.remoteControl || gpuWorkerState.remoteControl,
+      worker: data.worker || gpuWorkerState.worker
+    };
+    renderGpuWorkerHud(gpuWorkerState);
+    if (rcHint) rcHint.textContent = data.message || "Batch Kaggle dimulai — tunggu ~2-3 menit hingga Online.";
+    scheduleRemoteGpuPoll(true);
+  } catch (err) {
+    if (rcHint) rcHint.innerHTML = `<span style="color:#fca5a5;">⚠️ ${escapeHtml(err.message)}</span>`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+document.getElementById("remoteStopGpuBtn")?.addEventListener("click", async () => {
+  const btn = document.getElementById("remoteStopGpuBtn");
+  const rcHint = document.getElementById("remoteGpuControlHint");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Mematikan...";
+  }
+  try {
+    const resp = await fetch("/api/comfy-lora", {
+      method: "POST",
+      headers: buildDirectorHeaders(),
+      body: JSON.stringify({ action: "remote_stop" })
+    });
+    const data = await resp.json();
+    if (resp.status === 401) {
+      if (rcHint) {
+        rcHint.innerHTML = `<span style="color:#fde68a;">🔒 Isi <strong>App Access PIN</strong> di ⚙️ API &amp; Voice untuk mengontrol GPU dari web.</span>`;
+      }
+      settingsModal?.classList.remove("hidden");
+      document.getElementById("appAccessPinInput")?.focus();
+      return;
+    }
+    if (!resp.ok || !data?.ok) {
+      throw new Error(data?.error || "Gagal mengirim perintah Matikan GPU.");
+    }
+    gpuWorkerState = {
+      ...gpuWorkerState,
+      remoteControl: data.remoteControl || gpuWorkerState.remoteControl,
+      worker: data.worker || gpuWorkerState.worker
+    };
+    renderGpuWorkerHud(gpuWorkerState);
+    if (rcHint) rcHint.textContent = data.message || "Perintah matikan dikirim — menunggu worker berhenti (≤20d).";
+    scheduleRemoteGpuPoll(false);
+  } catch (err) {
+    if (rcHint) rcHint.innerHTML = `<span style="color:#fca5a5;">⚠️ ${escapeHtml(err.message)}</span>`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
 document.getElementById("saveQuotaCalBtn")?.addEventListener("click", async () => {
   const btn = document.getElementById("saveQuotaCalBtn");
   const remRaw = document.getElementById("calRemainingHoursInput")?.value;
@@ -4380,6 +4567,16 @@ document.getElementById("saveSettingsBtn").addEventListener("click", () => {
   const comfyMotionLora = document.getElementById("comfyMotionLoraSelect")?.value || "auto";
   const comfyStrength = document.getElementById("comfyLoraStrengthInput")?.value || "0.72";
   const comfyCharLock = document.getElementById("toggleComfyCharLock")?.checked !== false;
+  let kUser = document.getElementById("kaggleUsernameInput")?.value.trim() || "";
+  let kKey = document.getElementById("kaggleKeyInput")?.value.trim() || "";
+  if (kKey.startsWith("{")) {
+    try {
+      const parsedK = JSON.parse(kKey);
+      if (parsedK?.username && !kUser) kUser = String(parsedK.username).trim();
+      if (parsedK?.key) kKey = String(parsedK.key).trim();
+    } catch {}
+  }
+  const kSlug = document.getElementById("kaggleSlugInput")?.value.trim() || "";
   const pinVal = document.getElementById("appAccessPinInput")?.value.trim() || "";
 
   localStorage.setItem("maou_voice_mode", voiceMode);
@@ -4399,12 +4596,19 @@ document.getElementById("saveSettingsBtn").addEventListener("click", () => {
   localStorage.setItem("maou_comfy_motion_lora", comfyMotionLora);
   localStorage.setItem("maou_comfy_lora_strength", comfyStrength);
   localStorage.setItem("maou_comfy_char_lock", comfyCharLock ? "true" : "false");
+  if (kUser) localStorage.setItem("maou_kaggle_user", kUser);
+  else localStorage.removeItem("maou_kaggle_user");
+  if (kKey) localStorage.setItem("maou_kaggle_key", kKey);
+  else localStorage.removeItem("maou_kaggle_key");
+  if (kSlug) localStorage.setItem("maou_kaggle_slug", kSlug);
+  else localStorage.removeItem("maou_kaggle_slug");
   if (pinVal) localStorage.setItem("maou_access_pin", pinVal);
   else localStorage.removeItem("maou_access_pin");
   const brainPinInp = document.getElementById("brainAccessPinInput");
   if (brainPinInp) brainPinInp.value = pinVal;
 
   updateVoiceStatusUI();
+  renderGpuWorkerHud(gpuWorkerState);
   if (sumKey) syncLiveGeminiModels(true);
   if (comfyUrl) {
     refreshGpuWorkerStatus({ comfyUrlOverride: comfyUrl, quick: false, registerManual: true });
