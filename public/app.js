@@ -1431,10 +1431,11 @@ async function runGeminiVisualCritic(targetIdx = activeSceneIndex) {
     alert("Buat video terlebih dahulu agar Gemini Vision bisa melihat dan mengevaluasi frame-nya.");
     return { error: "Belum ada scene" };
   }
-  const scene = currentScript.scenes[targetIdx];
+  let scene = currentScript.scenes[targetIdx];
   const activeMode = getSelectedRenderMode();
   if (activeMode === "anime_mappa" && !scene.animeBlueprint) {
     await renderScenesWithAnimeMappa(targetIdx);
+    scene = currentScript.scenes[targetIdx];
   }
   if (activeMode === "anime_mappa" && animeMappaEngine && scene.animeBlueprint) {
     await animeMappaEngine.ensureAssetsReady([scene.animeBlueprint]);
