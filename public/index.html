@@ -304,25 +304,33 @@
         <button class="btn btn-secondary btn-sm" id="addSceneBtn">+ Scene</button>
       </div>
 
-      <!-- Global Whole-Video Feedback / Komen Hasil Aneh (Bukan Per-Scene) -->
+      <!-- Global Whole-Video Feedback / Komen Hasil Aneh (Terpisah 2D vs 3D) -->
       <div class="global-feedback-box" id="globalFeedbackBox">
         <div class="global-feedback-header">
           <strong class="global-feedback-title">💬 Komen Hasil Aneh (Keseluruhan Video)</strong>
-          <button type="button" class="badge badge-outline global-feedback-mem-btn" id="globalFeedbackMemoryBadge" title="Klik untuk melihat daftar Memori Anti-Aneh di AI Brain">🛡️ 0 aturan aktif</button>
+          <button type="button" class="badge badge-outline global-feedback-mem-btn" id="globalFeedbackMemoryBadge" title="Klik untuk melihat daftar Memori Anti-Aneh 2D & Upgrade Mesin 3D di AI Brain">🛡️ 0 aturan 2D • 0 upgrade 3D</button>
+        </div>
+        <div class="feedback-mode-tabs" id="feedbackModeTabs" role="tablist" aria-label="Pilih target mode komentar">
+          <button type="button" class="feedback-mode-tab active" id="feedbackModeTab2d" data-target-mode="anime_mappa" role="tab" aria-selected="true">🎨 Komentar 2D (Anime MAPPA)</button>
+          <button type="button" class="feedback-mode-tab" id="feedbackModeTab3d" data-target-mode="classic_3d" role="tab" aria-selected="false">👑 Komentar 3D (Diorama 3D)</button>
         </div>
         <div class="feedback-tag-row" id="globalFeedbackTags" aria-label="Pilih gejala aneh (opsional)">
-          <button type="button" class="feedback-tag-chip" data-tag="Karakter berubah">🎭 Karakter berubah</button>
-          <button type="button" class="feedback-tag-chip" data-tag="Gerakan aneh">🌀 Gerakan aneh</button>
-          <button type="button" class="feedback-tag-chip" data-tag="Anatomi/wajah cacat">🖐️ Anatomi/wajah</button>
-          <button type="button" class="feedback-tag-chip" data-tag="Teks/layout nabrak">📝 Teks nabrak</button>
-          <button type="button" class="feedback-tag-chip" data-tag="Gaya/warna tidak nyambung">🎨 Style beda</button>
-          <button type="button" class="feedback-tag-chip" data-tag="Pacing/suara aneh">⏱️ Pacing/suara</button>
+          <button type="button" class="feedback-tag-chip" data-tag="Karakter berubah" data-tag-mode="anime_mappa">🎭 Karakter berubah</button>
+          <button type="button" class="feedback-tag-chip" data-tag="Gerakan aneh" data-tag-mode="anime_mappa">🌀 Gerakan aneh</button>
+          <button type="button" class="feedback-tag-chip" data-tag="Anatomi/wajah cacat" data-tag-mode="anime_mappa">🖐️ Anatomi/wajah</button>
+          <button type="button" class="feedback-tag-chip" data-tag="Gaya/warna tidak nyambung" data-tag-mode="anime_mappa">🎨 Style beda</button>
+          <button type="button" class="feedback-tag-chip hidden" data-tag="Animasi 3D kaku/statis" data-tag-mode="classic_3d">🦴 Animasi kaku/statis</button>
+          <button type="button" class="feedback-tag-chip hidden" data-tag="Kamera 3D membosankan" data-tag-mode="classic_3d">🎥 Kamera membosankan</button>
+          <button type="button" class="feedback-tag-chip hidden" data-tag="Kurang efek/partikel 3D" data-tag-mode="classic_3d">✨ Kurang efek</button>
+          <button type="button" class="feedback-tag-chip hidden" data-tag="Pencahayaan 3D kurang" data-tag-mode="classic_3d">💡 Cahaya kurang</button>
+          <button type="button" class="feedback-tag-chip" data-tag="Teks/layout nabrak" data-tag-mode="all">📝 Teks nabrak</button>
+          <button type="button" class="feedback-tag-chip" data-tag="Pacing/suara aneh" data-tag-mode="all">⏱️ Pacing/suara</button>
         </div>
         <div class="global-feedback-input-row">
           <textarea
             id="globalFeedbackNoteInput"
             rows="3"
-            placeholder="Tulis yang aneh di hasil generate (cth: karakter berubah jadi chibi, gerakan patah, background kepotong)..."
+            placeholder="Tulis yang aneh di hasil Anime 2D (cth: karakter berubah jadi chibi, gerakan patah, background kepotong)..."
           ></textarea>
           <div class="global-feedback-actions">
             <button type="button" class="btn btn-crimson btn-sm" id="globalRateWeirdBtn" title="Simpan komen aneh keseluruhan video & upgrade AI Brain otomatis (Ctrl+Enter)">👎 Aneh</button>

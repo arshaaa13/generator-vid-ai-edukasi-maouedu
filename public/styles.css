@@ -1217,6 +1217,66 @@ select:focus {
   background: rgba(245, 158, 11, 0.2);
 }
 
+.feedback-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.feedback-mode-tab {
+  background: rgba(15, 23, 42, 0.85);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  text-align: center;
+}
+
+.feedback-mode-tab:hover {
+  border-color: rgba(251, 191, 36, 0.55);
+  color: #f8fafc;
+}
+
+.feedback-mode-tab.active[data-target-mode="anime_mappa"] {
+  background: rgba(225, 29, 72, 0.22);
+  border-color: #f43f5e;
+  color: #fecdd3;
+  box-shadow: 0 0 0 1px rgba(244, 63, 94, 0.28);
+}
+
+.feedback-mode-tab.active[data-target-mode="classic_3d"] {
+  background: rgba(245, 158, 11, 0.2);
+  border-color: #f59e0b;
+  color: #fef08a;
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.3);
+}
+
+.feedback-mode-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.65rem;
+  font-weight: 800;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+.feedback-mode-badge.mode-2d {
+  background: rgba(225, 29, 72, 0.24);
+  border: 1px solid rgba(244, 63, 94, 0.5);
+  color: #fecdd3;
+}
+
+.feedback-mode-badge.mode-3d {
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  color: #fde68a;
+}
+
 .feedback-tag-row {
   display: flex;
   flex-wrap: wrap;

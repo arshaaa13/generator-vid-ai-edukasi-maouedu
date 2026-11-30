@@ -146,6 +146,44 @@ function syncRenderModeUI(mode) {
       renderGeminiCinemaBtn.disabled = true;
     }
   }
+  syncFeedbackTargetModeUI(activeMode);
+}
+
+let activeFeedbackTargetMode = "anime_mappa";
+
+function normalizeFeedbackMode(mode) {
+  return String(mode || "").trim().toLowerCase() === "classic_3d" ? "classic_3d" : "anime_mappa";
+}
+
+function getSelectedFeedbackTargetMode() {
+  return normalizeFeedbackMode(activeFeedbackTargetMode || getSelectedRenderMode());
+}
+
+function formatModeBadgeText(mode) {
+  return normalizeFeedbackMode(mode) === "classic_3d" ? "[👑 3D]" : "[🎨 2D]";
+}
+
+function syncFeedbackTargetModeUI(targetMode) {
+  const mode = normalizeFeedbackMode(targetMode);
+  activeFeedbackTargetMode = mode;
+  document.querySelectorAll("#feedbackModeTabs .feedback-mode-tab").forEach((tab) => {
+    const isMatch = tab.dataset.targetMode === mode;
+    tab.classList.toggle("active", isMatch);
+    tab.setAttribute("aria-selected", isMatch ? "true" : "false");
+  });
+  document.querySelectorAll("#globalFeedbackTags .feedback-tag-chip").forEach((chip) => {
+    const tagMode = chip.dataset.tagMode || "all";
+    const visible = tagMode === "all" || tagMode === mode;
+    chip.classList.toggle("hidden", !visible);
+    if (!visible) chip.classList.remove("active");
+  });
+  const noteInput = document.getElementById("globalFeedbackNoteInput");
+  if (noteInput) {
+    noteInput.placeholder =
+      mode === "classic_3d"
+        ? "Tulis yang aneh di hasil Diorama 3D (cth: animasi kaku/statis, kamera membosankan, kurang efek partikel, pencahayaan kurang)..."
+        : "Tulis yang aneh di hasil Anime 2D (cth: karakter berubah jadi chibi, gerakan patah, background kepotong)...";
+  }
 }
 
 // Local browser settings (never sent to GitHub)
@@ -740,6 +778,9 @@ async function fetchDirectorBrain() {
     const data = await resp.json();
     if (resp.ok && data) {
       directorBrainState = data;
+      if (data.playbook?.shader_presets?.engine3dUpgrades) {
+        mergeAndApplyEngine3dUpgrades(data.playbook.shader_presets.engine3dUpgrades, { persist: true });
+      }
       renderAiBrainUI(data);
     }
     return data;
@@ -792,39 +833,66 @@ function renderAiBrainUI(state) {
   const misBox = document.getElementById("learnedMistakesListBox");
   if (misBox) {
     const list = Array.isArray(state.mistakes) ? state.mistakes : [];
-    const localNotes = getCinemaStyleMemory().filter((m) => m.priority || /^Hindari pola aneh/i.test(m.lesson));
+    const local2d = getCinemaStyleMemory("anime_mappa").filter((m) => m.priority || /^Hindari pola aneh/i.test(m.lesson));
+    const local3d = getCinemaStyleMemory("classic_3d").filter((m) => m.priority || /^Hindari pola aneh/i.test(m.lesson));
     const remoteHtml = list
-      .map(
-        (m) => `
+      .map((m) => {
+        const is3d = isMistakeFor3D(m);
+        const badgeHtml = is3d
+          ? `<span class="feedback-mode-badge mode-3d">[👑 3D]</span>`
+          : `<span class="feedback-mode-badge mode-2d">[🎨 2D]</span>`;
+        return `
         <div class="brain-item">
-          <div><strong>[${escapeHtml(m.category)} • Sev ${m.severity}/5 • x${m.occurrences}]</strong> ${escapeHtml(m.symptom)}</div>
+          <div>${badgeHtml}<strong>[${escapeHtml(m.category)} • Sev ${m.severity}/5 • x${m.occurrences}]</strong> ${escapeHtml(m.symptom)}</div>
           <div style="color:#fda4af;font-size:0.71rem;">❌ Hindari: ${escapeHtml(m.bad_pattern)}</div>
           <div style="color:#6ee7b7;font-size:0.71rem;">✅ Aturan: ${escapeHtml(m.corrective_rule)}</div>
-        </div>`
-      )
+        </div>`;
+      })
       .join("");
-    const localHtml = localNotes
+    const local2dHtml = local2d
       .map(
         (m, i) => `
         <div class="brain-item" style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
           <div>
-            <div><strong>[Komen User Lokal]</strong> ${escapeHtml(m.lesson)}</div>
-            <div style="color:#fde68a;font-size:0.7rem;">⚡ Aktif otomatis di prompt Anime 2D &amp; negative prompt ComfyUI LoRA</div>
+            <div><span class="feedback-mode-badge mode-2d">[🎨 2D]</span><strong>[Memori Lokal 2D]</strong> ${escapeHtml(m.lesson)}</div>
+            <div style="color:#fecdd3;font-size:0.7rem;">⚡ Aktif khusus di prompt Anime 2D MAPPA &amp; negative prompt ComfyUI LoRA</div>
           </div>
-          <button type="button" class="btn btn-secondary btn-sm remove-local-lesson-btn" data-lesson-idx="${i}" title="Hapus catatan lokal ini">✕</button>
+          <button type="button" class="btn btn-secondary btn-sm remove-local-lesson-btn" data-lesson-mode="anime_mappa" data-lesson-idx="${i}" title="Hapus catatan lokal 2D ini">✕</button>
         </div>`
       )
       .join("");
-    const combined = remoteHtml + localHtml;
+    const local3dHtml = local3d
+      .map(
+        (m, i) => `
+        <div class="brain-item" style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+          <div>
+            <div><span class="feedback-mode-badge mode-3d">[👑 3D]</span><strong>[Upgrade Lokal 3D]</strong> ${escapeHtml(m.lesson)}</div>
+            <div style="color:#fde68a;font-size:0.7rem;">⚡ Aktif khusus di Director Rules 3D (stage3d) &amp; Engine Parameter scene3d.js</div>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm remove-local-lesson-btn" data-lesson-mode="classic_3d" data-lesson-idx="${i}" title="Hapus catatan lokal 3D ini">✕</button>
+        </div>`
+      )
+      .join("");
+    const eng3d = getSavedEngine3dUpgrades();
+    const eng3dHtml = `
+      <div class="brain-item" style="border-color:rgba(245,158,11,0.45);">
+        <div><span class="feedback-mode-badge mode-3d">[👑 3D]</span><strong>Parameter Mesin 3D Aktif (scene3d.js)</strong></div>
+        <div style="color:#fde68a;font-size:0.71rem;margin-top:3px;">
+          Motion: <code>${eng3d.motionIntensity}x</code> • Kamera: <code>${eng3d.cameraDynamicLevel}x</code> • Partikel: <code>${Math.round((eng3d.ambientParticles || 0) * 100)}%</code> • Cahaya: <code>${escapeHtml(eng3d.lightingPreset)}</code> • Ipul Idle: <code>${eng3d.workerIdleEnergy}x</code>
+        </div>
+      </div>`;
+    const combined = eng3dHtml + remoteHtml + local3dHtml + local2dHtml;
     misBox.innerHTML = combined
       ? combined
-      : `<div class="field-hint">Belum ada catatan cacat/aneh tersimpan. Tulis di kotak <strong>Komen Hasil Aneh (Keseluruhan Video)</strong> di bawah preview atau jalankan Auto-Critic agar AI belajar otomatis.</div>`;
+      : `<div class="field-hint">Belum ada catatan cacat/aneh tersimpan. Pilih tab 2D atau 3D di kotak <strong>Komen Hasil Aneh (Keseluruhan Video)</strong> lalu kirim agar AI belajar otomatis.</div>`;
     misBox.querySelectorAll(".remove-local-lesson-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
+        const mode = normalizeFeedbackMode(btn.dataset.lessonMode);
         const idx = Number(btn.dataset.lessonIdx);
-        const target = localNotes[idx];
+        const pool = mode === "classic_3d" ? local3d : local2d;
+        const target = pool[idx];
         if (target?.lesson) {
-          removeCinemaStyleLesson(target.lesson);
+          removeCinemaStyleLesson(target.lesson, mode);
           renderAiBrainUI(directorBrainState || state);
         }
       });
@@ -1209,12 +1277,15 @@ async function runAutonomousPromptBuild(promptText, autoPlayAfter = true) {
       handlers: {
         onResearchAndScript: async ({ prompt, referenceUrl }) => {
           autoBuildVideoBtn.textContent = "🔍 2-3/7 Riset Online & Script...";
+          const modeMemoryHints = getTopStyleMemoryHints(6, activeMode);
           const resp = await fetch("/api/research-and-script", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               prompt,
               referenceUrl,
+              renderMode: activeMode,
+              styleMemoryHints: modeMemoryHints,
               geminiApiKey: keys.geminiApiKey,
               geminiModel: keys.geminiTextModel,
               sumopodApiKey: keys.sumopodApiKey,
@@ -1231,6 +1302,7 @@ async function runAutonomousPromptBuild(promptText, autoPlayAfter = true) {
           currentScript = data;
           activeSceneIndex = 0;
           activePhraseIndex = 0;
+          resetVideoVoiceSession();
           sceneAudioBuffers.clear();
           sceneVideoClips.clear();
 
@@ -1277,33 +1349,23 @@ async function runAutonomousPromptBuild(promptText, autoPlayAfter = true) {
         },
 
         onVoiceSynthesis: async (data, onVoiceProgress) => {
-          let readyCount = 0;
-          let lastError = "";
           const curKeys = getLocalKeys();
-          for (let i = 0; i < data.scenes.length; i++) {
-            const labelProvider =
-              curKeys.voiceProvider === "elevenlabs"
-                ? "ElevenLabs"
-                : curKeys.voiceProvider === "piper_neural"
-                  ? "Neural ID Gratis"
-                  : "Suara Gratis (~91%)";
-            autoBuildVideoBtn.textContent = `🎙️ 6/7 ${labelProvider} ${i + 1}/${data.scenes.length}...`;
-            const entry = await ensureSceneAudio(i);
-            if (entry?.buffer) {
-              readyCount++;
-            } else {
-              const lbl = document.getElementById(`audioStatus_${i}`)?.textContent || "";
-              if (lbl) lastError = lbl;
+          const res = await ensureAllScenesConsistentAudio({
+            interRequestDelayMs: 1000,
+            onStatus: (idx, total, msg) => {
+              autoBuildVideoBtn.textContent = msg || `🎙️ 6/7 Suara ${idx + 1}/${total}...`;
+            },
+            onSceneDone: (doneCount, total) => {
+              onVoiceProgress?.(doneCount, total);
             }
-            onVoiceProgress?.(i + 1, data.scenes.length);
-            if (curKeys.voiceProvider === "gemini_free" && !entry?.cached && entry?.provider === "gemini_free" && i < data.scenes.length - 1) {
-              await new Promise((r) => setTimeout(r, 650));
-            }
-          }
+          });
           return {
-            readyCount,
-            voiceId: curKeys.voiceProvider === "gemini_free" ? curKeys.voicePreset : (activeElevenlabsVoiceId || curKeys.elevenlabsVoiceId),
-            lastError
+            readyCount: res.readyCount,
+            voiceId:
+              lockedVideoVoiceSession.provider === "elevenlabs"
+                ? lockedVideoVoiceSession.elevenlabsVoiceId || activeElevenlabsVoiceId || curKeys.elevenlabsVoiceId
+                : lockedVideoVoiceSession.geminiModel || curKeys.voicePreset,
+            lastError: res.lastError
           };
         },
 
@@ -1334,23 +1396,55 @@ async function runAutonomousPromptBuild(promptText, autoPlayAfter = true) {
   }
 }
 
-function getCinemaStyleMemory() {
+const DEFAULT_ENGINE_3D_UPGRADES = Object.freeze({
+  motionIntensity: 1.0,
+  cameraDynamicLevel: 1.0,
+  ambientParticles: 0.45,
+  lightingPreset: "studio",
+  workerIdleEnergy: 1.0,
+  outlineCrispness: 1.0,
+  appliedRules: []
+});
+
+function getFeedbackMemoryStorageKey(targetMode = "anime_mappa") {
+  return normalizeFeedbackMode(targetMode) === "classic_3d"
+    ? "maou_feedback_memory_3d"
+    : "maou_feedback_memory_2d";
+}
+
+function migrateLegacyFeedbackMemoryOnce() {
   try {
-    const arr = JSON.parse(localStorage.getItem("maou_cinema_style_memory") || "[]");
+    const legacyRaw = localStorage.getItem("maou_cinema_style_memory");
+    if (!legacyRaw) return;
+    if (!localStorage.getItem("maou_feedback_memory_2d")) {
+      localStorage.setItem("maou_feedback_memory_2d", legacyRaw);
+    }
+    localStorage.removeItem("maou_cinema_style_memory");
+  } catch {}
+}
+
+function getCinemaStyleMemory(targetMode = "anime_mappa") {
+  migrateLegacyFeedbackMemoryOnce();
+  try {
+    const key = getFeedbackMemoryStorageKey(targetMode);
+    const arr = JSON.parse(localStorage.getItem(key) || "[]");
     return Array.isArray(arr) ? arr : [];
   } catch {
     return [];
   }
 }
 
-function saveCinemaStyleLesson(lesson, score, { priority = false } = {}) {
+function saveCinemaStyleLesson(lesson, score, { priority = false, targetMode = "anime_mappa" } = {}) {
   if (!lesson) return;
+  const mode = normalizeFeedbackMode(targetMode);
   try {
-    const list = getCinemaStyleMemory();
+    const key = getFeedbackMemoryStorageKey(mode);
+    const list = getCinemaStyleMemory(mode);
     list.unshift({
       lesson: String(lesson).slice(0, 180),
       score: Number(score) || (priority ? 99 : 80),
       priority: Boolean(priority),
+      targetMode: mode,
       ts: Date.now()
     });
     const dedup = [];
@@ -1362,22 +1456,25 @@ function saveCinemaStyleLesson(lesson, score, { priority = false } = {}) {
       }
       if (dedup.length >= 16) break;
     }
-    localStorage.setItem("maou_cinema_style_memory", JSON.stringify(dedup));
+    localStorage.setItem(key, JSON.stringify(dedup));
   } catch {}
   updateGlobalFeedbackMemoryBadge();
 }
 
-function removeCinemaStyleLesson(lessonText) {
+function removeCinemaStyleLesson(lessonText, targetMode = "anime_mappa") {
   if (!lessonText) return;
+  const mode = normalizeFeedbackMode(targetMode);
   try {
-    const next = getCinemaStyleMemory().filter((item) => item.lesson !== lessonText);
-    localStorage.setItem("maou_cinema_style_memory", JSON.stringify(next));
+    const key = getFeedbackMemoryStorageKey(mode);
+    const next = getCinemaStyleMemory(mode).filter((item) => item.lesson !== lessonText);
+    localStorage.setItem(key, JSON.stringify(next));
   } catch {}
   updateGlobalFeedbackMemoryBadge();
 }
 
-function getTopStyleMemoryHints(limit = 5) {
-  const list = getCinemaStyleMemory();
+function getTopStyleMemoryHints(limit = 5, targetMode = "anime_mappa") {
+  const mode = normalizeFeedbackMode(targetMode);
+  const list = getCinemaStyleMemory(mode);
   const prioritized = list.filter((m) => m.priority || /^Hindari pola aneh/i.test(m.lesson));
   const others = list
     .filter((m) => !prioritized.includes(m))
@@ -1385,18 +1482,168 @@ function getTopStyleMemoryHints(limit = 5) {
   return [...prioritized, ...others].slice(0, limit).map((m) => m.lesson);
 }
 
+function isMistakeFor3D(mistake) {
+  if (!mistake || typeof mistake !== "object") return false;
+  const joined = `${mistake.symptom || ""} ${mistake.bad_pattern || ""} ${mistake.corrective_rule || ""}`;
+  return /\[3d\]|\[👑\s*3d\]|classic_3d|stage3d|diorama 3d|scene3d/i.test(joined);
+}
+
+function getSavedEngine3dUpgrades() {
+  try {
+    const raw = JSON.parse(localStorage.getItem("maou_engine_3d_upgrades") || "null");
+    if (raw && typeof raw === "object") {
+      return {
+        ...DEFAULT_ENGINE_3D_UPGRADES,
+        ...raw,
+        appliedRules: Array.isArray(raw.appliedRules) ? raw.appliedRules.slice(0, 12) : []
+      };
+    }
+  } catch {}
+  return { ...DEFAULT_ENGINE_3D_UPGRADES };
+}
+
+function compileLocal3DEngineUpgradePatch(feedbackText = "", current = getSavedEngine3dUpgrades()) {
+  const txt = String(feedbackText || "").toLowerCase();
+  const next = { ...DEFAULT_ENGINE_3D_UPGRADES, ...(current || {}) };
+  const changes = [];
+
+  if (/kaku|statis|diam|mati|lambat|lemas|stiff|frozen|kurang gerak|animasi/i.test(txt)) {
+    next.motionIntensity = Number(Math.min(2.0, Math.max(1.35, (next.motionIntensity || 1.0) + 0.35)).toFixed(2));
+    next.workerIdleEnergy = Number(Math.min(1.9, Math.max(1.35, (next.workerIdleEnergy || 1.0) + 0.35)).toFixed(2));
+    changes.push(`motionIntensity=${next.motionIntensity}x`, `workerIdleEnergy=${next.workerIdleEnergy}x`);
+  }
+  if (/kamera|membosankan|monoton|statis|angle|sudut|zoom|flat|boring/i.test(txt)) {
+    next.cameraDynamicLevel = Number(Math.min(2.0, Math.max(1.35, (next.cameraDynamicLevel || 1.0) + 0.35)).toFixed(2));
+    changes.push(`cameraDynamicLevel=${next.cameraDynamicLevel}x`);
+  }
+  if (/efek|partikel|sepi|hampa|kosong|vfx|spark|debu/i.test(txt)) {
+    next.ambientParticles = Number(Math.min(1.0, Math.max(0.75, (next.ambientParticles || 0.45) + 0.25)).toFixed(2));
+    changes.push(`ambientParticles=${Math.round(next.ambientParticles * 100)}%`);
+  }
+  if (/gelap|redup|kurang terang|terlalu gelap/i.test(txt)) {
+    next.lightingPreset = "bright_clean";
+    changes.push(`lightingPreset=bright_clean`);
+  } else if (/cahaya|pencahayaan|lighting|kontras|dramatis|silau|pucat|datar/i.test(txt)) {
+    next.lightingPreset = "dramatic_rim";
+    changes.push(`lightingPreset=dramatic_rim`);
+  }
+  if (!changes.length && txt.trim()) {
+    next.motionIntensity = Number(Math.min(1.85, Math.max(1.25, (next.motionIntensity || 1.0) + 0.2)).toFixed(2));
+    next.cameraDynamicLevel = Number(Math.min(1.85, Math.max(1.25, (next.cameraDynamicLevel || 1.0) + 0.2)).toFixed(2));
+    changes.push(`motionIntensity=${next.motionIntensity}x`, `cameraDynamicLevel=${next.cameraDynamicLevel}x`);
+  }
+
+  const ruleText = String(feedbackText || "").trim().slice(0, 120);
+  const existingRules = Array.isArray(next.appliedRules) ? next.appliedRules : [];
+  next.appliedRules = ruleText
+    ? Array.from(new Set([ruleText, ...existingRules])).slice(0, 12)
+    : existingRules;
+  next.updatedAt = new Date().toISOString();
+  return { upgrades: next, changes };
+}
+
+function mergeAndApplyEngine3dUpgrades(patch, { persist = true } = {}) {
+  if (!patch || typeof patch !== "object") return getSavedEngine3dUpgrades();
+  const cur = getSavedEngine3dUpgrades();
+  const merged = {
+    ...cur,
+    ...(Number.isFinite(Number(patch.motionIntensity))
+      ? { motionIntensity: Math.max(0.8, Math.min(2.2, Number(patch.motionIntensity))) }
+      : {}),
+    ...(Number.isFinite(Number(patch.cameraDynamicLevel))
+      ? { cameraDynamicLevel: Math.max(0.8, Math.min(2.2, Number(patch.cameraDynamicLevel))) }
+      : {}),
+    ...(Number.isFinite(Number(patch.ambientParticles))
+      ? { ambientParticles: Math.max(0.0, Math.min(1.0, Number(patch.ambientParticles))) }
+      : {}),
+    ...(Number.isFinite(Number(patch.workerIdleEnergy))
+      ? { workerIdleEnergy: Math.max(0.8, Math.min(2.0, Number(patch.workerIdleEnergy))) }
+      : {}),
+    ...(Number.isFinite(Number(patch.outlineCrispness))
+      ? { outlineCrispness: Math.max(0.8, Math.min(1.6, Number(patch.outlineCrispness))) }
+      : {}),
+    ...(typeof patch.lightingPreset === "string" && patch.lightingPreset.trim()
+      ? { lightingPreset: patch.lightingPreset.trim() }
+      : {}),
+    appliedRules: Array.from(
+      new Set([
+        ...(Array.isArray(patch.appliedRules) ? patch.appliedRules : []),
+        ...(Array.isArray(cur.appliedRules) ? cur.appliedRules : [])
+      ])
+    ).slice(0, 12),
+    updatedAt: patch.updatedAt || new Date().toISOString()
+  };
+
+  if (persist) {
+    try {
+      localStorage.setItem("maou_engine_3d_upgrades", JSON.stringify(merged));
+    } catch {}
+  }
+  if (stage3d && typeof stage3d.applyEngineUpgrades === "function") {
+    stage3d.applyEngineUpgrades(merged);
+  }
+  return merged;
+}
+
+function applyStage3dPatchToScene(sceneObj, stage3dPatch) {
+  if (!sceneObj || !stage3dPatch || typeof stage3dPatch !== "object") return false;
+  sceneObj.visual = sceneObj.visual || {};
+  sceneObj.visual.stage3d = sceneObj.visual.stage3d || {};
+  let applied = false;
+  if (stage3dPatch.cameraShot) {
+    sceneObj.visual.stage3d.cameraShot = stage3dPatch.cameraShot;
+    applied = true;
+  }
+  if (stage3dPatch.skyMode) {
+    sceneObj.visual.stage3d.skyMode = stage3dPatch.skyMode;
+    applied = true;
+  }
+  if (stage3dPatch.environment) {
+    sceneObj.visual.stage3d.environment = stage3dPatch.environment;
+    applied = true;
+  }
+  if (stage3dPatch.workerAction) {
+    sceneObj.visual.workerAction = stage3dPatch.workerAction;
+    applied = true;
+  }
+  if (Array.isArray(stage3dPatch.addFx) && stage3dPatch.addFx.length) {
+    sceneObj.visual.fx = Array.from(new Set([...(sceneObj.visual.fx || []), ...stage3dPatch.addFx]));
+    applied = true;
+  }
+  if (Array.isArray(stage3dPatch.objects) && stage3dPatch.objects.length) {
+    sceneObj.visual.stage3d.objects = stage3dPatch.objects;
+    applied = true;
+  }
+  if (applied && stage3d) {
+    stage3d.activeKey = "";
+  }
+  return applied;
+}
+
 function updateGlobalFeedbackMemoryBadge() {
   const badge = document.getElementById("globalFeedbackMemoryBadge");
   if (!badge) return;
-  const localWeirdCount = getCinemaStyleMemory().filter(
+  const local2dCount = getCinemaStyleMemory("anime_mappa").filter(
     (m) => m.priority || /^Hindari pola aneh/i.test(m.lesson)
   ).length;
-  const remoteMistakesCount = Array.isArray(directorBrainState?.mistakes)
-    ? directorBrainState.mistakes.length
-    : 0;
-  const total = localWeirdCount + remoteMistakesCount;
+  const local3dCount = getCinemaStyleMemory("classic_3d").filter(
+    (m) => m.priority || /^Hindari pola aneh/i.test(m.lesson)
+  ).length;
+  const remoteList = Array.isArray(directorBrainState?.mistakes) ? directorBrainState.mistakes : [];
+  const remote3dCount = remoteList.filter(isMistakeFor3D).length;
+  const remote2dCount = Math.max(0, remoteList.length - remote3dCount);
+  const eng3d = getSavedEngine3dUpgrades();
+  const active3dTweaks =
+    (eng3d.motionIntensity !== 1.0 ? 1 : 0) +
+    (eng3d.cameraDynamicLevel !== 1.0 ? 1 : 0) +
+    (eng3d.ambientParticles > 0.46 ? 1 : 0) +
+    (eng3d.lightingPreset !== "studio" ? 1 : 0);
+
+  const total2d = local2dCount + remote2dCount;
+  const total3d = local3dCount + remote3dCount + (local3dCount + remote3dCount === 0 ? active3dTweaks : 0);
   const pbVer = directorBrainState?.playbook?.version || 1;
-  badge.textContent = total > 0 ? `🛡️ ${total} aturan anti-aneh • v${pbVer}` : `🛡️ Playbook v${pbVer}`;
+  badge.textContent = `🛡️ ${total2d} aturan 2D • ${total3d} upgrade 3D`;
+  badge.title = `AI Brain Playbook v${pbVer} — ${total2d} aturan Anime 2D & ${total3d} upgrade Diorama 3D aktif`;
 }
 
 async function renderScenesWithAnimeMappa(singleIdx = null) {
@@ -1416,7 +1663,7 @@ async function renderScenesWithAnimeMappa(singleIdx = null) {
   }
 
   try {
-    const styleMemoryHints = getTopStyleMemoryHints(5);
+    const styleMemoryHints = getTopStyleMemoryHints(5, "anime_mappa");
 
     const resp = await fetch("/api/anime-render", {
       method: "POST",
@@ -1524,12 +1771,14 @@ function setGlobalFeedbackStatus(msg, variant = "ok") {
 
 async function submitGlobalVideoFeedback(rating, btnEl) {
   const noteInput = document.getElementById("globalFeedbackNoteInput");
-  const tagEls = Array.from(document.querySelectorAll("#globalFeedbackTags .feedback-tag-chip.active"));
+  const tagEls = Array.from(document.querySelectorAll("#globalFeedbackTags .feedback-tag-chip.active:not(.hidden)"));
   const issueTags = tagEls.map((el) => String(el.dataset.tag || "").trim()).filter(Boolean);
   const rawNote = String(noteInput?.value || "").trim();
+  const targetMode = getSelectedFeedbackTargetMode();
+  const modeBadge = formatModeBadgeText(targetMode);
 
   if (rating === "weird" && !rawNote && !issueTags.length) {
-    setGlobalFeedbackStatus("Tulis komentar aneh atau klik minimal 1 tag gejala dulu.", "warn");
+    setGlobalFeedbackStatus(`${modeBadge} Tulis komentar aneh atau klik minimal 1 tag gejala dulu.`, "warn");
     noteInput?.focus();
     return;
   }
@@ -1545,9 +1794,17 @@ async function submitGlobalVideoFeedback(rating, btnEl) {
     btnEl.textContent = rating === "weird" ? "🧬 Menyimpan..." : "⏳...";
   }
 
-  // Always save weird-generation comment to local priority memory immediately so next generate uses it even offline/without PIN
+  // Always save weird-generation comment into isolated mode-specific local priority memory
+  let local3dSummary = "";
   if (rating === "weird" && combinedText) {
-    saveCinemaStyleLesson(`Hindari pola aneh: ${combinedText}`, 99, { priority: true });
+    saveCinemaStyleLesson(`Hindari pola aneh: ${combinedText}`, 99, { priority: true, targetMode });
+    if (targetMode === "classic_3d") {
+      const compiled = compileLocal3DEngineUpgradePatch(combinedText);
+      mergeAndApplyEngine3dUpgrades(compiled.upgrades, { persist: true });
+      if (compiled.changes.length) {
+        local3dSummary = compiled.changes.join(", ");
+      }
+    }
   }
 
   let previewDataUrl = "";
@@ -1570,21 +1827,26 @@ async function submitGlobalVideoFeedback(rating, btnEl) {
       .slice(0, 6)
       .map((s, i) => `S${i + 1}:${String(s.componentLabel || s.phase || "").slice(0, 32)}`)
       .join(" | ");
+    const activeSceneObj = currentScript?.scenes?.[activeSceneIndex || 0] || null;
     const resp = await fetch("/api/director/feedback", {
       method: "POST",
       headers: buildDirectorHeaders(),
       body: JSON.stringify({
         runId: currentScript?.runId || null,
-        topic: currentScript?.topic || currentScript?.title || topicInput?.value?.trim() || "Video MaouEdu",
+        topic: currentScript?.topic || currentScript?.title || simplePromptInput?.value?.trim() || "Video MaouEdu",
         scope: "video",
+        targetMode,
         issueTags,
-        sceneIndex: 0,
+        sceneIndex: activeSceneIndex || 0,
         sceneType: "host",
-        promptUsed: scenesSummary || `Render mode: ${getSelectedRenderMode()}`,
+        promptUsed: scenesSummary || `Render mode: ${targetMode}`,
         motionConfig: {
-          renderMode: getSelectedRenderMode(),
+          renderMode: targetMode,
+          targetMode,
           totalScenes: currentScript?.scenes?.length || 0,
-          feedbackScope: "video"
+          feedbackScope: "video",
+          currentEngine3dUpgrades: targetMode === "classic_3d" ? getSavedEngine3dUpgrades() : undefined,
+          activeStage3d: targetMode === "classic_3d" ? activeSceneObj?.visual?.stage3d || null : undefined
         },
         userRating: rating,
         userNote: rawNote,
@@ -1595,13 +1857,15 @@ async function submitGlobalVideoFeedback(rating, btnEl) {
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok || data.error) {
       if (rating === "weird") {
+        const extra3d = local3dSummary ? ` Upgrade 3D aktif: ${local3dSummary}.` : "";
         setGlobalFeedbackStatus(
-          `✅ Disimpan ke Memori Lokal Anti-Aneh (otomatis dipakai di generate berikutnya). Sync AI Brain server dilewati: ${data.error || `HTTP ${resp.status}`}`,
+          `${modeBadge} ✅ Disimpan ke Memori Lokal (${targetMode === "classic_3d" ? "3D" : "2D"}).${extra3d} Sync server dilewati: ${data.error || `HTTP ${resp.status}`}`,
           "warn"
         );
         if (noteInput) noteInput.value = "";
         tagEls.forEach((el) => el.classList.remove("active"));
         if (directorBrainState) renderAiBrainUI(directorBrainState);
+        updateGlobalFeedbackMemoryBadge();
         return;
       }
       throw new Error(data.error || `HTTP ${resp.status}`);
@@ -1613,34 +1877,59 @@ async function submitGlobalVideoFeedback(rating, btnEl) {
       tagEls.forEach((el) => el.classList.remove("active"));
     }
 
+    let applied3dDetail = local3dSummary;
+    if (targetMode === "classic_3d") {
+      if (data.engine3dUpgrades) {
+        const merged = mergeAndApplyEngine3dUpgrades(data.engine3dUpgrades, { persist: true });
+        applied3dDetail =
+          data.upgrade3dSummary ||
+          `Motion ${merged.motionIntensity}x • Kamera ${merged.cameraDynamicLevel}x • Partikel ${Math.round((merged.ambientParticles || 0) * 100)}% • Cahaya ${merged.lightingPreset}`;
+      }
+      if (data.stage3dPatch && activeSceneObj) {
+        applyStage3dPatchToScene(activeSceneObj, data.stage3dPatch);
+      }
+      if (currentScript?.scenes?.length) {
+        renderCompositeFrame({ sceneIndex: activeSceneIndex || 0 });
+      }
+    }
+
     if (data.evolved && data.playbook) {
       await fetchDirectorBrain();
+      const detailTail =
+        targetMode === "classic_3d" && applied3dDetail
+          ? ` Parameter 3D di-upgrade: ${applied3dDetail}`
+          : " Otomatis diterapkan pada generasi berikutnya.";
       setGlobalFeedbackStatus(
-        `✅ Komen keseluruhan video disimpan & AI Brain upgrade → Playbook v${data.playbook.version}! Otomatis diterapkan di generate berikutnya.`
+        `${modeBadge} ✅ Feedback disimpan & AI Brain upgrade → Playbook v${data.playbook.version}!${detailTail}`
       );
       if (criticResultBox) {
         criticResultBox.classList.remove("hidden");
-        criticResultBox.innerHTML = `<div>🧬 <strong>AI Brain Self-Upgraded → Playbook v${data.playbook.version}!</strong> (${escapeHtml(data.playbook.changelog || "")})</div>`;
+        criticResultBox.innerHTML = `<div>🧬 <strong>${modeBadge} AI Brain Self-Upgraded → Playbook v${data.playbook.version}!</strong> (${escapeHtml(data.playbook.changelog || "")})${applied3dDetail ? `<div style="margin-top:4px;color:#fde68a;">⚙️ Upgrade 3D Aktif: ${escapeHtml(applied3dDetail)}</div>` : ""}</div>`;
       }
     } else if (rating === "weird") {
       if (directorBrainState) renderAiBrainUI(directorBrainState);
-      setGlobalFeedbackStatus(
-        "✅ Komen keseluruhan video disimpan ke Memori Anti-Aneh! Otomatis dipakai untuk mencegah hasil aneh di generate berikutnya."
-      );
+      updateGlobalFeedbackMemoryBadge();
+      const detailTail =
+        targetMode === "classic_3d" && applied3dDetail
+          ? ` Upgrade 3D aktif sekarang: ${applied3dDetail}.`
+          : " Otomatis diterapkan khusus pada jalur ini di generate berikutnya.";
+      setGlobalFeedbackStatus(`${modeBadge} ✅ Komen disimpan ke Memori Anti-Aneh!${detailTail}`);
     } else {
-      setGlobalFeedbackStatus("👍 Feedback positif keseluruhan video tersimpan!");
+      setGlobalFeedbackStatus(`${modeBadge} 👍 Feedback positif keseluruhan video tersimpan!`);
     }
   } catch (err) {
     if (rating === "weird") {
+      const extra3d = local3dSummary ? ` Upgrade 3D aktif: ${local3dSummary}.` : "";
       setGlobalFeedbackStatus(
-        `✅ Disimpan ke Memori Lokal Anti-Aneh. Sync server gagal (${err.message}).`,
+        `${modeBadge} ✅ Disimpan ke Memori Lokal.${extra3d} Sync server gagal (${err.message}).`,
         "warn"
       );
       if (noteInput) noteInput.value = "";
       tagEls.forEach((el) => el.classList.remove("active"));
       if (directorBrainState) renderAiBrainUI(directorBrainState);
+      updateGlobalFeedbackMemoryBadge();
     } else {
-      setGlobalFeedbackStatus(`⚠️ Gagal mengirim feedback: ${err.message}`, "error");
+      setGlobalFeedbackStatus(`${modeBadge} ⚠️ Gagal mengirim feedback: ${err.message}`, "error");
     }
   } finally {
     if (btnEl) {
@@ -1702,6 +1991,7 @@ async function runGeminiVisualCritic(targetIdx = activeSceneIndex) {
         body: JSON.stringify({
           frameDataUrl,
           blueprint: targetBlueprint,
+          targetMode: activeMode,
           scene,
           topic: currentScript.topic || currentScript.title || "",
           runId: currentScript.runId || null,
@@ -1741,6 +2031,15 @@ async function runGeminiVisualCritic(targetIdx = activeSceneIndex) {
         scene = currentScript.scenes[targetIdx];
         if (animeMappaEngine) await animeMappaEngine.ensureAssetsReady([scene.animeBlueprint]);
       }
+      if (activeMode === "classic_3d") {
+        if (data.engine3dUpgrades) {
+          mergeAndApplyEngine3dUpgrades(data.engine3dUpgrades, { persist: true });
+        }
+        if (data.stage3dPatch) {
+          applyStage3dPatchToScene(currentScript.scenes[targetIdx], data.stage3dPatch);
+          scene = currentScript.scenes[targetIdx];
+        }
+      }
 
       if (data.needsRetry && retryCount < 2 && !usedFallbackRoute) {
         retryCount++;
@@ -1757,13 +2056,13 @@ async function runGeminiVisualCritic(targetIdx = activeSceneIndex) {
       currentScript.scenes[targetIdx].criticRetries = retryCount;
     }
     if (data.styleLesson) {
-      saveCinemaStyleLesson(data.styleLesson, data.overallScore);
+      saveCinemaStyleLesson(data.styleLesson, data.overallScore, { targetMode: activeMode });
     }
     if (data.evolvedPlaybook) {
       fetchDirectorBrain();
     }
 
-    const memCount = getCinemaStyleMemory().length;
+    const memCount = getCinemaStyleMemory(activeMode).length;
     if (criticResultBox) {
       const s10 = data.scores10 || null;
       const cr = data.criteria || null;
@@ -1933,7 +2232,7 @@ async function runComfyLoraClipForScene(targetIdx, { silent = false } = {}) {
       loraStrength: keys.comfyLoraStrength,
       motionLoraName: keys.comfyMotionLora,
       useCharacterLock: keys.comfyCharLock,
-      styleMemoryHints: getTopStyleMemoryHints(4)
+      styleMemoryHints: getTopStyleMemoryHints(4, "anime_mappa")
     })
   });
   const startData = await startResp.json();
@@ -2286,21 +2585,82 @@ function updateActiveSceneUI() {
 }
 
 let activeElevenlabsVoiceId = "";
+let lockedVideoVoiceSession = {
+  provider: "",
+  geminiModel: "",
+  elevenlabsVoiceId: ""
+};
 const pendingAudioPromises = new Map();
 
-async function ensureSceneAudio(index) {
-  if (sceneAudioBuffers.has(index)) return sceneAudioBuffers.get(index);
+function resetVideoVoiceSession() {
+  activeElevenlabsVoiceId = "";
+  lockedVideoVoiceSession = {
+    provider: "",
+    geminiModel: "",
+    elevenlabsVoiceId: ""
+  };
+}
+
+function getAudioEntryVoiceSignature(entry) {
+  if (!entry || !entry.provider) return "";
+  if (entry.provider === "gemini_free") return `gemini_free::${entry.model || ""}`;
+  if (entry.provider === "elevenlabs") return `elevenlabs::${entry.voiceId || ""}`;
+  return `${entry.provider}::${entry.model || ""}`;
+}
+
+function getLockedVideoVoiceSignature() {
+  const p = lockedVideoVoiceSession.provider;
+  if (!p) return "";
+  if (p === "gemini_free") return `gemini_free::${lockedVideoVoiceSession.geminiModel || ""}`;
+  if (p === "elevenlabs") return `elevenlabs::${lockedVideoVoiceSession.elevenlabsVoiceId || activeElevenlabsVoiceId || ""}`;
+  if (p === "piper_neural") return "piper_neural::id_ID-news_tts-medium";
+  if (p === "azure_neural") return "azure_neural::id-ID-ArdiNeural";
+  if (p === "gtts_baritone") return "gtts_baritone::translate_tts+client_wsola_dsp";
+  return `${p}::`;
+}
+
+function applyVideoVoiceLockFromEntry(entry) {
+  if (!entry?.provider) return;
+  lockedVideoVoiceSession.provider = entry.provider;
+  if (entry.provider === "gemini_free") {
+    lockedVideoVoiceSession.geminiModel = entry.model || lockedVideoVoiceSession.geminiModel || "";
+  } else if (entry.provider === "elevenlabs") {
+    lockedVideoVoiceSession.elevenlabsVoiceId = entry.voiceId || activeElevenlabsVoiceId || "";
+    if (entry.voiceId) activeElevenlabsVoiceId = entry.voiceId;
+  } else {
+    lockedVideoVoiceSession.geminiModel = "";
+  }
+}
+
+async function ensureSceneAudio(index, { forceRefresh = false } = {}) {
+  if (forceRefresh) {
+    sceneAudioBuffers.delete(index);
+  } else if (sceneAudioBuffers.has(index)) {
+    const existing = sceneAudioBuffers.get(index);
+    const lockedSig = getLockedVideoVoiceSignature();
+    if (!lockedSig || getAudioEntryVoiceSignature(existing) === lockedSig) {
+      return existing;
+    }
+    sceneAudioBuffers.delete(index);
+  }
   const scene = currentScript?.scenes?.[index];
   if (!scene) return null;
   const keys = getLocalKeys();
-  const dedupeKey = `${index}::${scene.narration}::${keys.voiceProvider}::${keys.voicePreset}`;
+  const effectiveProvider = lockedVideoVoiceSession.provider || keys.voiceProvider;
+  const effectiveGeminiModel =
+    lockedVideoVoiceSession.geminiModel ||
+    (keys.geminiTtsModel && keys.geminiTtsModel !== "auto" ? keys.geminiTtsModel : "");
+  const effectiveElVoice =
+    lockedVideoVoiceSession.elevenlabsVoiceId || activeElevenlabsVoiceId || keys.elevenlabsVoiceId;
+  const dedupeKey = `${index}::${scene.narration}::${effectiveProvider}::${keys.voicePreset}::${effectiveGeminiModel || "auto"}::${effectiveElVoice}`;
   if (pendingAudioPromises.has(dedupeKey)) {
     return await pendingAudioPromises.get(dedupeKey);
   }
 
   const task = (async () => {
-    const isFreeGemini = keys.voiceProvider === "gemini_free";
-    const isDirectPiper = keys.voiceProvider === "piper_neural";
+    const isFreeGemini = effectiveProvider === "gemini_free";
+    const isDirectPiper = effectiveProvider === "piper_neural";
+    const isLockedGtts = effectiveProvider === "gtts_baritone";
     const st = document.getElementById(`audioStatus_${index}`);
     const lbl = document.getElementById("voiceStatusLabel");
     const dot = document.getElementById("voiceStatusDot");
@@ -2334,7 +2694,7 @@ async function ensureSceneAudio(index) {
         writeOffset += ch.length;
       }
       const baritone = gttsPayload.applyClientBaritoneDsp
-        ? applyClientBaritoneDsp(merged, sampleRate, -3.6, 1.02)
+        ? applyClientBaritoneDsp(merged, sampleRate, -5.6, 1.02)
         : merged;
       const outBuf = actx.createBuffer(1, baritone.length, sampleRate);
       outBuf.getChannelData(0).set(baritone);
@@ -2342,16 +2702,19 @@ async function ensureSceneAudio(index) {
       const entry = {
         buffer: outBuf,
         provider: "gtts_baritone",
+        model: gttsPayload.model || "translate_tts+client_wsola_dsp",
+        voiceId: "gtts_baritone",
         cached: Boolean(gttsPayload.cached),
         playbackRate: 1.0
       };
+      applyVideoVoiceLockFromEntry(entry);
       sceneAudioBuffers.set(index, entry);
       if (st) {
-        st.textContent = "⚡ Bebas Kuota (Baritone DSP)";
+        st.textContent = "⚡ Bebas Kuota (Baritone -5.6st)";
         st.classList.add("ready");
       }
       if (dot) dot.classList.add("active-el");
-      if (lbl) lbl.textContent = "Cadangan Bebas Kuota Aktif (Limit Gemini terlewati)";
+      if (lbl) lbl.textContent = "Cadangan Baritone Terkunci (Seragam 1 Video)";
       return entry;
     };
 
@@ -2383,18 +2746,21 @@ async function ensureSceneAudio(index) {
       const entry = {
         buffer: outBuf,
         provider: "piper_neural",
+        model: neural.voiceId || "id_ID-news_tts-medium",
+        voiceId: neural.voiceId || "id_ID-news_tts-medium",
         cached: false,
         playbackRate: 1.0
       };
+      applyVideoVoiceLockFromEntry(entry);
       sceneAudioBuffers.set(index, entry);
       if (st) {
-        st.textContent = "🧠 Neural ID (Bebas Kuota)";
+        st.textContent = "🧠 Neural ID (Terkunci 1 Video)";
         st.classList.add("ready");
       }
       if (dot) dot.classList.add("active-el");
       if (lbl) {
         lbl.textContent = isFallbackFromGemini
-          ? "Cadangan Neural ID Aktif (Bebas Kuota • Piper VITS)"
+          ? "Cadangan Neural ID Terkunci (Seragam 1 Video • Piper VITS)"
           : "Suara Neural Indonesia (Bebas Kuota • Piper VITS)";
       }
       return entry;
@@ -2402,7 +2768,7 @@ async function ensureSceneAudio(index) {
 
     if (isDirectPiper) {
       try {
-        return await runPiperNeuralBackup(scene.narration, false);
+        return await runPiperNeuralBackup(scene.narration, lockedVideoVoiceSession.provider === "piper_neural" && keys.voiceProvider !== "piper_neural");
       } catch (piperErr) {
         console.warn("Direct Piper Neural gagal, fallback ke GTTS safety net:", piperErr);
         try {
@@ -2414,7 +2780,9 @@ async function ensureSceneAudio(index) {
               voiceProvider: "gemini_free",
               voicePreset: keys.voicePreset,
               phase: scene.phase || "JADI",
-              forceGttsFallback: true
+              forceGttsFallback: true,
+              lockedProvider: "gtts_baritone",
+              disableModelRotation: true
             })
           });
           const gttsData = await gttsResp.json().catch(() => ({}));
@@ -2425,9 +2793,31 @@ async function ensureSceneAudio(index) {
       }
     }
 
+    if (isLockedGtts) {
+      try {
+        const gttsResp = await fetch("/api/tts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text: scene.narration,
+            voiceProvider: "gemini_free",
+            voicePreset: keys.voicePreset,
+            phase: scene.phase || "JADI",
+            forceGttsFallback: true,
+            lockedProvider: "gtts_baritone",
+            disableModelRotation: true
+          })
+        });
+        const gttsData = await gttsResp.json().catch(() => ({}));
+        if (gttsData.provider === "gtts_baritone" && (gttsData.audioSegmentsBase64?.length || gttsData.audioBase64)) {
+          return await buildGttsBaritoneEntry(gttsData);
+        }
+      } catch {}
+    }
+
     if (st) st.textContent = isFreeGemini ? "⏳ Rekam suara gratis terlatih..." : "⏳ Rekam suara ElevenLabs...";
 
-    const requestedVoiceId = activeElevenlabsVoiceId || keys.elevenlabsVoiceId;
+    const requestedVoiceId = effectiveElVoice;
     let data = {};
     try {
       const resp = await fetch("/api/tts", {
@@ -2435,14 +2825,16 @@ async function ensureSceneAudio(index) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           text: scene.narration,
-          voiceProvider: keys.voiceProvider,
+          voiceProvider: effectiveProvider === "elevenlabs" ? "elevenlabs" : "gemini_free",
           voicePreset: keys.voicePreset,
           phase: scene.phase || "JADI",
           customVoiceProfile: keys.trainedVoiceProfile || null,
           voiceId: requestedVoiceId,
           elevenlabsApiKey: keys.elevenlabsApiKey,
           geminiApiKey: keys.geminiApiKey,
-          geminiTtsModel: keys.geminiTtsModel,
+          geminiTtsModel: effectiveGeminiModel,
+          lockedProvider: lockedVideoVoiceSession.provider || "",
+          disableModelRotation: true,
           preferClientNeuralBackup: isFreeGemini
         })
       });
@@ -2465,7 +2857,9 @@ async function ensureSceneAudio(index) {
               voiceProvider: "gemini_free",
               voicePreset: keys.voicePreset,
               phase: scene.phase || "JADI",
-              forceGttsFallback: true
+              forceGttsFallback: true,
+              lockedProvider: "gtts_baritone",
+              disableModelRotation: true
             })
           });
           const fallbackData = await fallbackResp.json().catch(() => ({}));
@@ -2498,9 +2892,12 @@ async function ensureSceneAudio(index) {
       const entry = {
         buffer: decoded,
         provider: data.provider,
+        model: data.model || (data.provider === "azure_neural" ? "id-ID-ArdiNeural" : ""),
+        voiceId: data.voiceId || data.voiceName || "",
         cached: Boolean(data.cached),
         playbackRate: 1.0
       };
+      applyVideoVoiceLockFromEntry(entry);
       sceneAudioBuffers.set(index, entry);
       if (st) {
         if (data.provider === "gemini_free") {
@@ -2543,6 +2940,117 @@ async function ensureSceneAudio(index) {
   } finally {
     pendingAudioPromises.delete(dedupeKey);
   }
+}
+
+/**
+ * Ensures 100% of scenes in the active video share ONE identical locked narrator
+ * (same TTS provider + same Gemini model / ElevenLabs voiceId). If an emergency fallback
+ * happens mid-video (e.g., Gemini 429 -> Piper/gTTS), earlier scenes are automatically
+ * re-synthesized with the locked fallback voice so the narrator never shifts between scenes.
+ */
+async function ensureAllScenesConsistentAudio({
+  interRequestDelayMs = 1000,
+  onStatus = null,
+  onSceneDone = null,
+  resetBeforeBatch = false
+} = {}) {
+  const scenes = currentScript?.scenes || [];
+  if (!scenes.length) return { readyCount: 0, lastError: "", reconciled: false };
+
+  if (resetBeforeBatch) {
+    // Only preserve existing buffers if every single scene already shares the exact same voice signature
+    const existingSigs = new Set();
+    let allPresent = true;
+    for (let i = 0; i < scenes.length; i++) {
+      const b = sceneAudioBuffers.get(i);
+      if (!b?.buffer) {
+        allPresent = false;
+        break;
+      }
+      existingSigs.add(getAudioEntryVoiceSignature(b));
+    }
+    if (allPresent && existingSigs.size === 1) {
+      applyVideoVoiceLockFromEntry(sceneAudioBuffers.get(0));
+      onSceneDone?.(scenes.length, scenes.length);
+      return { readyCount: scenes.length, lastError: "", reconciled: false };
+    }
+    resetVideoVoiceSession();
+  }
+
+  let readyCount = 0;
+  let lastError = "";
+  let reconciled = false;
+  const curKeys = getLocalKeys();
+
+  for (let i = 0; i < scenes.length; i++) {
+    const activeProvLabel =
+      (lockedVideoVoiceSession.provider || curKeys.voiceProvider) === "elevenlabs"
+        ? "ElevenLabs"
+        : (lockedVideoVoiceSession.provider || curKeys.voiceProvider) === "piper_neural"
+          ? "Neural ID (Terkunci)"
+          : (lockedVideoVoiceSession.provider || curKeys.voiceProvider) === "gtts_baritone"
+            ? "Baritone Terkunci"
+            : "Suara Gratis Terkunci";
+    onStatus?.(i, scenes.length, `🎙️ ${activeProvLabel} Scene ${i + 1}/${scenes.length}...`);
+
+    const hadBufferBefore = sceneAudioBuffers.has(i);
+    const entry = await ensureSceneAudio(i);
+    if (entry?.buffer) {
+      readyCount++;
+    } else {
+      const lbl = document.getElementById(`audioStatus_${i}`)?.textContent || "";
+      if (lbl) lastError = lbl;
+    }
+    onSceneDone?.(i + 1, scenes.length);
+
+    if (
+      !hadBufferBefore &&
+      !entry?.cached &&
+      entry?.provider &&
+      entry.provider !== "piper_neural" &&
+      i < scenes.length - 1 &&
+      interRequestDelayMs > 0
+    ) {
+      await new Promise((r) => setTimeout(r, interRequestDelayMs));
+    }
+  }
+
+  // Uniformity reconciliation: if a mid-video fallback switched provider/model, re-synthesize mismatched scenes
+  for (let pass = 0; pass < 2; pass++) {
+    const lockedSig = getLockedVideoVoiceSignature();
+    if (!lockedSig) break;
+    const mismatched = [];
+    for (let i = 0; i < scenes.length; i++) {
+      const b = sceneAudioBuffers.get(i);
+      if (b?.buffer && getAudioEntryVoiceSignature(b) !== lockedSig) {
+        mismatched.push(i);
+      }
+    }
+    if (!mismatched.length) break;
+    reconciled = true;
+    for (let k = 0; k < mismatched.length; k++) {
+      const idx = mismatched[k];
+      onStatus?.(
+        idx,
+        scenes.length,
+        `🔄 Menyeragamkan suara Scene ${idx + 1}/${scenes.length} agar konsisten 1 video...`
+      );
+      await ensureSceneAudio(idx, { forceRefresh: true });
+      if (
+        lockedVideoVoiceSession.provider !== "piper_neural" &&
+        k < mismatched.length - 1 &&
+        interRequestDelayMs > 0
+      ) {
+        await new Promise((r) => setTimeout(r, interRequestDelayMs));
+      }
+    }
+  }
+
+  readyCount = 0;
+  for (let i = 0; i < scenes.length; i++) {
+    if (sceneAudioBuffers.get(i)?.buffer) readyCount++;
+  }
+  return { readyCount, lastError, reconciled };
 }
 
 async function playSceneAudioAndWait(index, destNode = null, runId = playbackRunId) {
@@ -3976,11 +4484,14 @@ async function exportFullVideo() {
       await stage3d.ensureAssetsReady(currentScript.scenes);
     }
 
-    for (let i = 0; i < currentScript.scenes.length; i++) {
-      exportProgressFill.style.width = `${10 + Math.round(((i + 1) / currentScript.scenes.length) * 24)}%`;
-      exportProgressText.textContent = `1/3: Menyiapkan audio ElevenLabs Scene ${i + 1}/${currentScript.scenes.length}...`;
-      await ensureSceneAudio(i);
-    }
+    await ensureAllScenesConsistentAudio({
+      interRequestDelayMs: 1050,
+      resetBeforeBatch: true,
+      onStatus: (idx, total, msg) => {
+        exportProgressFill.style.width = `${10 + Math.round(((idx + 1) / Math.max(1, total)) * 24)}%`;
+        exportProgressText.textContent = `1/3: ${msg}`;
+      }
+    });
 
     const sceneTimings = currentScript.scenes.map((sc, i) => {
       const entry = sceneAudioBuffers.get(i);
@@ -4291,6 +4802,9 @@ async function initStudio() {
   try {
     const { Maou3DStage } = await import("/scene3d.js");
     stage3d = new Maou3DStage(canvas.width, canvas.height);
+    if (typeof stage3d.applyEngineUpgrades === "function") {
+      stage3d.applyEngineUpgrades(getSavedEngine3dUpgrades());
+    }
     stage3dReady = true;
   } catch (err) {
     console.warn("WebGL 3D unavailable, using 2.5D toon fallback:", err);
@@ -4902,7 +5416,7 @@ document.getElementById("saveSettingsBtn").addEventListener("click", () => {
     refreshGpuWorkerStatus({ comfyUrlOverride: comfyUrl, quick: false, registerManual: true });
   }
 
-  activeElevenlabsVoiceId = "";
+  resetVideoVoiceSession();
   sceneAudioBuffers.clear();
   settingsModal.classList.add("hidden");
 });
@@ -5012,6 +5526,7 @@ document.getElementById("upgradeBrainNowBtn")?.addEventListener("click", async (
       headers: buildDirectorHeaders(),
       body: JSON.stringify({
         triggerReason: "Manual Upgrade Brain Now",
+        targetMode: getSelectedFeedbackTargetMode(),
         geminiApiKey: keys.geminiApiKey
       })
     });
@@ -5046,6 +5561,13 @@ document.getElementById("rollbackBrainBtn")?.addEventListener("click", async () 
   } catch (err) {
     alert("Rollback gagal: " + err.message);
   }
+});
+
+document.querySelectorAll("#feedbackModeTabs .feedback-mode-tab").forEach((tab) => {
+  tab.addEventListener("click", () => {
+    const nextTarget = tab.dataset.targetMode || "anime_mappa";
+    syncFeedbackTargetModeUI(nextTarget);
+  });
 });
 
 document.querySelectorAll("#globalFeedbackTags .feedback-tag-chip").forEach((chip) => {

@@ -14,6 +14,7 @@ export async function POST(request) {
     const result = await evaluateSceneWithDirectorGate({
       frameDataUrl: body.frameDataUrl,
       blueprint: body.blueprint || null,
+      targetMode: body.targetMode || (body.blueprint ? "anime_mappa" : "classic_3d"),
       scene: body.scene || {},
       topic: body.topic || "",
       runId: body.runId || null,

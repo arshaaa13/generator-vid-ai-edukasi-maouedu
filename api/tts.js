@@ -19,7 +19,9 @@ export async function POST(request) {
       geminiTtsModel: body?.geminiTtsModel || "",
       customVoiceProfile: body?.customVoiceProfile || null,
       preferClientNeuralBackup: Boolean(body?.preferClientNeuralBackup),
-      forceGttsFallback: Boolean(body?.forceGttsFallback)
+      forceGttsFallback: Boolean(body?.forceGttsFallback),
+      lockedProvider: body?.lockedProvider || "",
+      disableModelRotation: body?.disableModelRotation !== false
     });
 
     return Response.json(result);

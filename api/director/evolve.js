@@ -11,6 +11,7 @@ export async function POST(request) {
     const result = await evolveDirectorPlaybook({
       triggerReason: body?.triggerReason || "Manual Upgrade Brain Now",
       extraNote: body?.extraNote || "",
+      targetMode: body?.targetMode || "anime_mappa",
       geminiApiKey: body?.geminiApiKey || ""
     });
     return Response.json(result);

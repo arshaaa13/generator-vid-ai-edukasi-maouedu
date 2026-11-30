@@ -11,6 +11,8 @@ export async function POST(request) {
     const result = await generateScriptFromPrompt({
       prompt,
       referenceUrl: body?.referenceUrl || "",
+      renderMode: body?.renderMode || "classic_3d",
+      styleMemoryHints: Array.isArray(body?.styleMemoryHints) ? body.styleMemoryHints : [],
       geminiApiKey: body?.geminiApiKey || "",
       geminiModel: body?.geminiModel || "",
       sumopodApiKey: body?.sumopodApiKey || "",

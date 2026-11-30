@@ -12,6 +12,7 @@ export async function POST(request) {
       runId: body?.runId || null,
       topic: body?.topic || "",
       scope: body?.scope || "scene",
+      targetMode: body?.targetMode || body?.motionConfig?.targetMode || body?.motionConfig?.renderMode || "anime_mappa",
       issueTags: Array.isArray(body?.issueTags) ? body.issueTags : [],
       sceneIndex: body?.sceneIndex ?? 0,
       sceneType: body?.sceneType || "host",

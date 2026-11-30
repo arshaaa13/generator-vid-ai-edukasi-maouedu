@@ -18,10 +18,10 @@
       "estimatedMatchPct": 91,
       "stylePrefix": "Speak in a very deep, gravelly, warm chesty baritone young-adult Indonesian male narrator voice — sovereign dark demon overlord looking down with dry sarcasm and effortless authority, sharp Jakarta conversational rhythm, never robotic",
       "phaseDirections": {
-        "HOOK": "amused sovereign smirk mocking clueless humans, deep charismatic baritone hook with sharp emphasis on the absurdity",
-        "TAPI": "cutting sarcastic mockery of mortal failure, crisp condescending pause after TAPI with ominous dark amusement",
-        "JADI": "commanding supreme overlord lecturing effortlessly with cold intellect and chesty certainty",
-        "CLIMAX": "grand sovereign demon king decree of victory, majestic resonant chest voice declaring the final verdict"
+        "HOOK": "keep the exact same deep baritone chest register and steady warm timbre, opening with light amused confidence",
+        "TAPI": "keep the exact same deep baritone chest register without raising pitch, adding a crisp dry sarcastic pause after TAPI",
+        "JADI": "keep the exact same deep baritone chest register, delivering a calm clear authoritative explanation",
+        "CLIMAX": "keep the exact same deep baritone chest register, closing with a confident resonant final verdict"
       },
       "dsp": {
         "pitchSemitones": 0.0,
@@ -41,10 +41,10 @@
       "estimatedMatchPct": 88,
       "stylePrefix": "Speak in an easy-going, deep, wryly sarcastic Indonesian male demon king storyteller voice — cool, regal, amused by mortal mistakes",
       "phaseDirections": {
-        "HOOK": "dryly amused overlord teasing human curiosity",
-        "TAPI": "playful sarcastic roast with wry royal smirk",
-        "JADI": "smooth superior explanation with effortless flow",
-        "CLIMAX": "confident sovereign sign-off"
+        "HOOK": "maintain the same relaxed deep baritone register with subtle dry amusement",
+        "TAPI": "maintain the same relaxed deep baritone register without raising pitch, mild wry sarcasm",
+        "JADI": "maintain the same relaxed deep baritone register, smooth steady explanation",
+        "CLIMAX": "maintain the same relaxed deep baritone register, calm confident sign-off"
       },
       "dsp": {
         "pitchSemitones": -1.1,
@@ -64,10 +64,10 @@
       "estimatedMatchPct": 87,
       "stylePrefix": "Speak in a sharp, commanding, deep anime demon overlord male voice — supreme pride, biting sarcasm, high dramatic conviction",
       "phaseDirections": {
-        "HOOK": "cutting cold-open hook from an amused supreme demon ruler",
-        "TAPI": "ferocious sarcastic backlash calling out mortal stupidity",
-        "JADI": "intense commanding lecture breaking down the real physics",
-        "CLIMAX": "epic booming overlord decree announcing total domination"
+        "HOOK": "maintain the exact same deep commanding baritone register, focused sharp opening",
+        "TAPI": "maintain the exact same deep commanding baritone register without shouting or raising pitch, firm pointed contrast",
+        "JADI": "maintain the exact same deep commanding baritone register, crisp clear breakdown",
+        "CLIMAX": "maintain the exact same deep commanding baritone register, decisive closing statement"
       },
       "dsp": {
         "pitchSemitones": -1.6,

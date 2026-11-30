@@ -263,6 +263,8 @@ const server = http.createServer(async (req, res) => {
       const result = await generateScriptFromPrompt({
         prompt,
         referenceUrl: body?.referenceUrl || "",
+        renderMode: body?.renderMode || "classic_3d",
+        styleMemoryHints: Array.isArray(body?.styleMemoryHints) ? body.styleMemoryHints : [],
         geminiApiKey: body?.geminiApiKey || "",
         geminiModel: body?.geminiModel || "",
         sumopodApiKey: body?.sumopodApiKey || "",
@@ -405,6 +407,7 @@ const server = http.createServer(async (req, res) => {
       const result = await evaluateSceneWithDirectorGate({
         frameDataUrl: body.frameDataUrl,
         blueprint: body.blueprint || null,
+        targetMode: body.targetMode || (body.blueprint ? "anime_mappa" : "classic_3d"),
         scene: body.scene || {},
         topic: body.topic || "",
         runId: body.runId || null,
@@ -423,6 +426,7 @@ const server = http.createServer(async (req, res) => {
         runId: body?.runId || null,
         topic: body?.topic || "",
         scope: body?.scope || "scene",
+        targetMode: body?.targetMode || body?.motionConfig?.targetMode || body?.motionConfig?.renderMode || "anime_mappa",
         issueTags: Array.isArray(body?.issueTags) ? body.issueTags : [],
         sceneIndex: body?.sceneIndex ?? 0,
         sceneType: body?.sceneType || "host",
@@ -446,6 +450,7 @@ const server = http.createServer(async (req, res) => {
       const result = await evolveDirectorPlaybook({
         triggerReason: body?.triggerReason || "Manual Upgrade Brain Now",
         extraNote: body?.extraNote || "",
+        targetMode: body?.targetMode || "anime_mappa",
         geminiApiKey: body?.geminiApiKey || ""
       });
       return sendJson(res, 200, result);
@@ -473,7 +478,9 @@ const server = http.createServer(async (req, res) => {
         geminiTtsModel: body.geminiTtsModel || "",
         customVoiceProfile: body.customVoiceProfile || null,
         preferClientNeuralBackup: Boolean(body.preferClientNeuralBackup),
-        forceGttsFallback: Boolean(body.forceGttsFallback)
+        forceGttsFallback: Boolean(body.forceGttsFallback),
+        lockedProvider: body.lockedProvider || "",
+        disableModelRotation: body.disableModelRotation !== false
       });
       return sendJson(res, 200, result);
     }

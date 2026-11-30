@@ -1483,10 +1483,156 @@ export class Maou3DStage {
       this.gltfLoader = new GLTFLoader();
       this.gltfLoader.setDRACOLoader(this.dracoLoader);
     } catch {}
+
+    this.lastSkyMode = "day";
+    this.baseLightState = {
+      hemi: 1.18,
+      sun: 1.65,
+      fill: 0.58,
+      rim: 0.85,
+      env: 0.85
+    };
+    this.engineUpgrades = {
+      motionIntensity: 1.0,
+      cameraDynamicLevel: 1.0,
+      ambientParticles: 0.45,
+      lightingPreset: "studio",
+      workerIdleEnergy: 1.0,
+      outlineCrispness: 1.0,
+      appliedRules: []
+    };
+    this.ambientParticleItems = [];
+    this.ambientParticleGroup = this.createAmbientParticleSystem();
+    if (this.ambientParticleGroup) {
+      this.scene.add(this.ambientParticleGroup);
+    }
   }
 
   get domElement() {
     return this.renderer.domElement;
+  }
+
+  /**
+   * Applies persisted self-upgrading 3D parameters compiled from user feedback & 3D Vision Critic.
+   */
+  applyEngineUpgrades(patch = {}) {
+    if (!patch || typeof patch !== "object") return this.getEngineUpgrades();
+    const clampNum = (v, min, max, fb) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fb;
+    };
+    const next = {
+      ...this.engineUpgrades,
+      motionIntensity: Number(clampNum(patch.motionIntensity ?? this.engineUpgrades.motionIntensity, 0.8, 2.2, 1.0).toFixed(2)),
+      cameraDynamicLevel: Number(clampNum(patch.cameraDynamicLevel ?? this.engineUpgrades.cameraDynamicLevel, 0.8, 2.2, 1.0).toFixed(2)),
+      ambientParticles: Number(clampNum(patch.ambientParticles ?? this.engineUpgrades.ambientParticles, 0.0, 1.0, 0.45).toFixed(2)),
+      workerIdleEnergy: Number(clampNum(patch.workerIdleEnergy ?? this.engineUpgrades.workerIdleEnergy, 0.8, 2.0, 1.0).toFixed(2)),
+      outlineCrispness: Number(clampNum(patch.outlineCrispness ?? this.engineUpgrades.outlineCrispness, 0.8, 1.6, 1.0).toFixed(2)),
+      lightingPreset: ["studio", "dramatic_rim", "bright_clean", "warm_overlord"].includes(patch.lightingPreset)
+        ? patch.lightingPreset
+        : this.engineUpgrades.lightingPreset,
+      appliedRules: Array.isArray(patch.appliedRules)
+        ? patch.appliedRules.slice(0, 12)
+        : this.engineUpgrades.appliedRules
+    };
+    this.engineUpgrades = next;
+    this.applyLightingPresetAdjustments(this.lastSkyMode || "day");
+    return this.getEngineUpgrades();
+  }
+
+  getEngineUpgrades() {
+    return { ...this.engineUpgrades, appliedRules: [...(this.engineUpgrades.appliedRules || [])] };
+  }
+
+  createAmbientParticleSystem() {
+    if (typeof THREE.SphereGeometry !== "function") return null;
+    const grp = new THREE.Group();
+    grp.name = "__maouAmbientParticles";
+    const geo = new THREE.SphereGeometry(0.022, 6, 6);
+    const items = [];
+    for (let i = 0; i < 32; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? 0xfde047 : 0x38bdf8,
+        transparent: true,
+        opacity: 0.42
+      });
+      const m = new THREE.Mesh(geo, mat);
+      const angle = (i / 32) * Math.PI * 2;
+      const radius = 0.75 + (i % 5) * 0.34;
+      const baseY = 0.22 + (i % 7) * 0.28;
+      m.position.set(Math.cos(angle) * radius, baseY, Math.sin(angle) * radius);
+      grp.add(m);
+      items.push({ mesh: m, mat, angle, radius, baseY, speed: 0.35 + (i % 4) * 0.14, seed: i * 0.67 });
+    }
+    this.ambientParticleItems = items;
+    return grp;
+  }
+
+  updateAmbientParticles(tSec, phase = "HOOK") {
+    if (!this.ambientParticleGroup || !this.ambientParticleItems.length) return;
+    const density = Math.max(0, Math.min(1, Number(this.engineUpgrades.ambientParticles ?? 0.45)));
+    const motionMul = Number(this.engineUpgrades.motionIntensity || 1.0);
+    const activeCount = density <= 0.02 ? 0 : Math.round(density * this.ambientParticleItems.length);
+    this.ambientParticleGroup.visible = activeCount > 0;
+    if (!activeCount) return;
+
+    const colA = phase === "TAPI" ? 0xfb7185 : phase === "CLIMAX" ? 0xfde047 : 0x38bdf8;
+    const colB = phase === "TAPI" ? 0xf97316 : phase === "CLIMAX" ? 0x34d399 : 0xfbbf24;
+    for (let i = 0; i < this.ambientParticleItems.length; i++) {
+      const it = this.ambientParticleItems[i];
+      const show = i < activeCount;
+      it.mesh.visible = show;
+      if (!show) continue;
+      const orbitA = it.angle + tSec * it.speed * motionMul * 0.65;
+      const lift = ((tSec * 0.24 * motionMul + it.seed) % 1.0) * 1.45;
+      it.mesh.position.set(
+        Math.cos(orbitA) * it.radius,
+        0.15 + lift,
+        Math.sin(orbitA) * it.radius * 0.8
+      );
+      const pulse = 0.7 + Math.sin(tSec * 3.2 * motionMul + it.seed) * 0.35;
+      it.mesh.scale.setScalar(pulse * (0.75 + density * 0.5));
+      it.mat.color.setHex(i % 2 === 0 ? colA : colB);
+      it.mat.opacity = Math.min(0.85, (0.24 + density * 0.45) * (0.7 + Math.sin(tSec * 2.5 + it.seed) * 0.3));
+    }
+  }
+
+  applyLightingPresetAdjustments(skyMode = "day") {
+    const preset = this.engineUpgrades?.lightingPreset || "studio";
+    if (!this.renderer) return;
+    const base = this.baseLightState || { hemi: 1.18, sun: 1.65, fill: 0.58, rim: 0.85, env: 0.85 };
+    if (this.hemiLight) this.hemiLight.intensity = base.hemi;
+    if (this.sunLight) this.sunLight.intensity = base.sun;
+    if (this.fillLight) this.fillLight.intensity = base.fill;
+    if (this.rimLight) this.rimLight.intensity = base.rim;
+    if ("environmentIntensity" in this.scene) {
+      this.scene.environmentIntensity = base.env;
+    }
+    if (preset === "bright_clean") {
+      this.renderer.toneMappingExposure = 1.28;
+      if ("environmentIntensity" in this.scene) {
+        this.scene.environmentIntensity = skyMode === "night" ? 0.68 : 1.05;
+      }
+      if (this.hemiLight) this.hemiLight.intensity = base.hemi * 1.24;
+      if (this.fillLight) this.fillLight.intensity = base.fill * 1.32;
+    } else if (preset === "dramatic_rim") {
+      this.renderer.toneMappingExposure = 1.18;
+      if (this.sunLight) this.sunLight.intensity = base.sun * 1.18;
+      if (this.fillLight) this.fillLight.intensity = base.fill * 0.78;
+      if (this.rimLight) this.rimLight.intensity = base.rim * 1.45;
+    } else if (preset === "warm_overlord") {
+      this.renderer.toneMappingExposure = 1.2;
+      if (this.sunLight) {
+        this.sunLight.color.setHex(0xfef3c7);
+        this.sunLight.intensity = base.sun * 1.15;
+      }
+      if (this.rimLight) {
+        this.rimLight.color.setHex(0xf59e0b);
+        this.rimLight.intensity = base.rim * 1.32;
+      }
+    } else {
+      this.renderer.toneMappingExposure = 1.16;
+    }
   }
 
   /**
@@ -2105,6 +2251,7 @@ export class Maou3DStage {
   }
 
   applySkyLighting(skyMode = "day") {
+    this.lastSkyMode = skyMode || "day";
     if ("environmentIntensity" in this.scene) {
       this.scene.environmentIntensity =
         skyMode === "night" ? 0.45 : skyMode === "heat_alert" ? 0.65 : 0.85;
@@ -2155,6 +2302,14 @@ export class Maou3DStage {
         this.rimLight.intensity = 0.85;
       }
     }
+    this.baseLightState = {
+      hemi: this.hemiLight ? this.hemiLight.intensity : 1.18,
+      sun: this.sunLight ? this.sunLight.intensity : 1.65,
+      fill: this.fillLight ? this.fillLight.intensity : 0.58,
+      rim: this.rimLight ? this.rimLight.intensity : 0.85,
+      env: "environmentIntensity" in this.scene ? this.scene.environmentIntensity : 0.85
+    };
+    this.applyLightingPresetAdjustments(skyMode);
   }
 
   // ============================================================================
@@ -3302,10 +3457,14 @@ export class Maou3DStage {
     this.buildDiorama(worldKey, sceneData, topicText);
 
     // 1. AUTO-FRAMED 9:16 SHOWCASE CAMERA (UNOBSTRUCTED UPPER-MIDDLE STAGE!)
+    const u3d = this.engineUpgrades || {};
+    const camDyn = Math.max(0.8, Math.min(2.2, Number(u3d.cameraDynamicLevel) || 1.0));
+    const motionMul = Math.max(0.8, Math.min(2.2, Number(u3d.motionIntensity) || 1.0));
+    const workerEnergy = Math.max(0.8, Math.min(2.0, Number(u3d.workerIdleEnergy) || 1.0));
     const shot = visual.stage3d?.cameraShot || "closeup_hands";
     const envType = visual.stage3d?.environment || "wood_desk";
-    const shakeX = phase === "TAPI" && sceneElapsedSec < 0.7 ? Math.sin(tSec * 52) * 0.075 * (1 - sceneElapsedSec / 0.7) : 0;
-    const shakeY = phase === "TAPI" && sceneElapsedSec < 0.7 ? Math.cos(tSec * 44) * 0.05 * (1 - sceneElapsedSec / 0.7) : 0;
+    const shakeX = phase === "TAPI" && sceneElapsedSec < 0.7 ? Math.sin(tSec * 52) * 0.075 * camDyn * (1 - sceneElapsedSec / 0.7) : 0;
+    const shakeY = phase === "TAPI" && sceneElapsedSec < 0.7 ? Math.cos(tSec * 44) * 0.05 * camDyn * (1 - sceneElapsedSec / 0.7) : 0;
 
     const bounds = this.computeActiveBounds(visual, hero, envType, shot);
     const vFovRad = (50 * Math.PI) / 180;
@@ -3316,47 +3475,49 @@ export class Maou3DStage {
 
     let az = 0.22; // +12.5 deg clean 3/4 view
     let elev = 0.44; // ~25 deg downward look
-    const pushFactor = 1.0 - Math.min(0.08, sceneElapsedSec * 0.02);
+    const pushFactor = 1.0 - Math.min(0.14, sceneElapsedSec * 0.02 * camDyn);
+    const extraCamOrbit = camDyn > 1.02 ? Math.sin(tSec * 0.65 * camDyn) * 0.14 * (camDyn - 0.85) : 0;
+    const extraCamElev = camDyn > 1.02 ? Math.cos(tSec * 0.5 * camDyn) * 0.04 * (camDyn - 0.85) : 0;
 
     if (shot === "isometric_cutaway") {
-      az = 0.46 + Math.sin(tSec * 0.45) * 0.07;
-      elev = 0.54;
+      az = 0.46 + Math.sin(tSec * 0.45 * camDyn) * 0.07 * camDyn + extraCamOrbit;
+      elev = 0.54 + extraCamElev;
       dist *= 1.04;
     } else if (shot === "side_inspection") {
-      az = -0.44 + Math.cos(tSec * 0.45) * 0.06;
-      elev = 0.36;
+      az = -0.44 + Math.cos(tSec * 0.45 * camDyn) * 0.06 * camDyn + extraCamOrbit;
+      elev = 0.36 + extraCamElev;
       dist *= 0.98;
     } else if (shot === "corridor_view") {
-      az = Math.sin(tSec * 0.45) * 0.08;
-      elev = 0.32;
+      az = Math.sin(tSec * 0.45 * camDyn) * 0.08 * camDyn + extraCamOrbit;
+      elev = 0.32 + extraCamElev;
       dist *= 1.06;
     } else if (shot === "hero_low") {
-      az = Math.sin(tSec * 0.5) * 0.25;
-      elev = 0.18;
+      az = Math.sin(tSec * 0.5 * camDyn) * 0.25 * camDyn + extraCamOrbit;
+      elev = 0.18 + extraCamElev;
       dist *= 1.02;
     } else if (shot === "disaster_shake") {
-      az = 0.14;
-      elev = 0.38;
+      az = 0.14 + extraCamOrbit * 0.7;
+      elev = 0.38 + extraCamElev;
       dist *= 0.94;
     } else if (shot === "room_closeup" || shot === "bunker_view") {
-      az = 0.18 + Math.sin(tSec * 0.4) * 0.06;
-      elev = 0.16;
+      az = 0.18 + Math.sin(tSec * 0.4 * camDyn) * 0.06 * camDyn + extraCamOrbit;
+      elev = 0.16 + extraCamElev;
       dist *= 1.12;
     } else if (shot === "rooftop_view") {
-      az = 0.34 + Math.sin(tSec * 0.35) * 0.06;
-      elev = 0.46;
+      az = 0.34 + Math.sin(tSec * 0.35 * camDyn) * 0.06 * camDyn + extraCamOrbit;
+      elev = 0.46 + extraCamElev;
       dist *= 1.18;
     } else if (shot === "full_cross_section") {
-      az = Math.sin(tSec * 0.35) * 0.06;
-      elev = 0.14;
+      az = Math.sin(tSec * 0.35 * camDyn) * 0.06 * camDyn + extraCamOrbit;
+      elev = 0.14 + extraCamElev;
       dist *= 1.24;
     } else if (shot === "macro_plate") {
-      az = 0.14 + Math.sin(tSec * 0.5) * 0.05;
-      elev = 0.52;
+      az = 0.14 + Math.sin(tSec * 0.5 * camDyn) * 0.05 * camDyn + extraCamOrbit;
+      elev = 0.52 + extraCamElev;
       dist *= 1.08;
     } else {
-      az = 0.20 + Math.sin(tSec * 0.4) * 0.05;
-      elev = 0.20;
+      az = 0.20 + Math.sin(tSec * 0.4 * camDyn) * 0.05 * camDyn + extraCamOrbit;
+      elev = 0.20 + extraCamElev;
       dist *= 1.18;
     }
 
@@ -3461,37 +3622,48 @@ export class Maou3DStage {
     wk.flameTip.visible = action === "heat";
     wk.basketRim.visible = action === "long_net" || this.worker.capingHat.visible;
 
+    const wkAmp = workerEnergy * Math.sqrt(motionMul);
+    const idleBreath = Math.sin(tSec * 3.1 * workerEnergy) * 0.022 * wkAmp;
+    const anticipationSway = Math.sin(tSec * 1.9 * workerEnergy) * 0.09 * wkAmp;
+
     if (action === "cover_ears") {
-      wk.hips.position.y = 0.68 + Math.sin(tSec * 14) * 0.03;
+      wk.hips.position.y = 0.68 + Math.sin(tSec * 14) * 0.03 * wkAmp;
+      wk.hips.rotation.y = anticipationSway * 0.7;
       wk.leftArm.rotation.set(-2.25, 0, -0.45);
       wk.rightArm.rotation.set(-2.25, 0, 0.45);
-      wk.head.rotation.y = Math.sin(tSec * 14) * 0.28;
+      wk.head.rotation.y = Math.sin(tSec * 14) * 0.28 * wkAmp;
       wk.toolGroup.visible = false;
     } else if (action === "long_net") {
-      wk.hips.position.y = 0.68 + Math.sin(tSec * 3.5) * 0.025;
-      wk.leftArm.rotation.set(-1.1, 0, 0);
-      wk.rightArm.rotation.set(-1.35 + Math.sin(tSec * 4) * 0.22, 0, 0.1);
-      wk.head.rotation.x = 0.15;
+      wk.hips.position.y = 0.68 + Math.sin(tSec * 3.5) * 0.025 * wkAmp + idleBreath;
+      wk.hips.rotation.y = anticipationSway;
+      wk.leftArm.rotation.set(-1.1 + idleBreath * 4, 0, 0);
+      wk.rightArm.rotation.set(-1.35 + Math.sin(tSec * 4 * workerEnergy) * 0.22 * wkAmp, 0, 0.1);
+      wk.head.rotation.x = 0.15 + idleBreath * 2;
+      wk.head.rotation.y = anticipationSway * 0.8;
       wk.toolGroup.visible = true;
     } else if (action === "panic" || phase === "TAPI") {
-      wk.hips.position.y = 0.68 + Math.abs(Math.sin(tSec * 12)) * 0.1;
-      wk.leftArm.rotation.set(-2.35 + Math.sin(tSec * 15) * 0.4, 0, 0);
-      wk.rightArm.rotation.set(-2.35 - Math.sin(tSec * 15) * 0.4, 0, 0);
-      wk.head.rotation.y = Math.sin(tSec * 12) * 0.3;
+      wk.hips.position.y = 0.68 + Math.abs(Math.sin(tSec * 12 * Math.sqrt(workerEnergy))) * 0.1 * wkAmp;
+      wk.hips.rotation.y = Math.sin(tSec * 8) * 0.14 * wkAmp;
+      wk.leftArm.rotation.set(-2.35 + Math.sin(tSec * 15) * 0.4 * wkAmp, 0, 0);
+      wk.rightArm.rotation.set(-2.35 - Math.sin(tSec * 15) * 0.4 * wkAmp, 0, 0);
+      wk.head.rotation.y = Math.sin(tSec * 12) * 0.3 * wkAmp;
       wk.toolGroup.visible = false;
     } else if (action === "celebrate" || phase === "CLIMAX") {
-      wk.hips.position.y = 0.68 + Math.abs(Math.sin(tSec * 7.5)) * 0.14;
-      wk.leftArm.rotation.set(-2.65, 0, 0);
-      wk.rightArm.rotation.set(-2.65, 0, 0);
-      wk.head.rotation.y = Math.sin(tSec * 3) * 0.15;
+      wk.hips.position.y = 0.68 + Math.abs(Math.sin(tSec * 7.5 * Math.sqrt(workerEnergy))) * 0.14 * wkAmp;
+      wk.hips.rotation.y = Math.sin(tSec * 3.4) * 0.16 * wkAmp;
+      wk.leftArm.rotation.set(-2.65 + Math.sin(tSec * 7.5) * 0.18 * wkAmp, 0, 0);
+      wk.rightArm.rotation.set(-2.65 - Math.sin(tSec * 7.5) * 0.18 * wkAmp, 0, 0);
+      wk.head.rotation.y = Math.sin(tSec * 3) * 0.18 * wkAmp;
       wk.toolGroup.visible = false;
     } else {
-      const w = Math.sin(tSec * 5.2);
-      wk.hips.position.y = 0.68 + Math.abs(w) * 0.025;
-      wk.hips.rotation.x = 0.18 + w * 0.06;
-      wk.rightArm.rotation.set(-1.18 + w * 0.42, 0, Math.cos(tSec * 5.2) * 0.2);
-      wk.leftArm.rotation.set(-1.05 - w * 0.3, 0, 0);
-      wk.head.rotation.x = 0.22 + w * 0.06;
+      const w = Math.sin(tSec * 5.2 * Math.sqrt(workerEnergy));
+      wk.hips.position.y = 0.68 + Math.abs(w) * 0.028 * wkAmp + Math.abs(idleBreath);
+      wk.hips.rotation.x = 0.18 + w * 0.06 * wkAmp;
+      wk.hips.rotation.y = anticipationSway;
+      wk.rightArm.rotation.set(-1.18 + w * 0.42 * wkAmp, 0, Math.cos(tSec * 5.2) * 0.2 * wkAmp);
+      wk.leftArm.rotation.set(-1.05 - w * 0.3 * wkAmp, 0, -anticipationSway * 0.5);
+      wk.head.rotation.x = 0.22 + w * 0.06 * wkAmp;
+      wk.head.rotation.y = Math.sin(tSec * 2.1 * workerEnergy) * 0.14 * wkAmp;
       wk.toolGroup.visible = action === "stir" || action === "heat" || this.worker.capingHat.visible;
     }
 
@@ -3528,12 +3700,18 @@ export class Maou3DStage {
         ey += node.explodeY * easeOutBack(expProgress);
       }
 
-      if (node.motion === "float" || node.motion === "bob") ey += Math.sin(tSec * 2.8 + node.seed) * 0.09;
+      if (node.motion === "float" || node.motion === "bob") ey += Math.sin(tSec * 2.8 * motionMul + node.seed) * 0.09 * motionMul;
       if (node.motion === "shake") {
-        ex += Math.sin(tSec * 48 + node.seed) * 0.045;
-        ez += Math.cos(tSec * 42 + node.seed) * 0.025;
+        ex += Math.sin(tSec * 48 + node.seed) * 0.045 * motionMul;
+        ez += Math.cos(tSec * 42 + node.seed) * 0.025 * motionMul;
       }
-      if (node.motion === "pulse") scale *= 1 + Math.sin(tSec * 4.5 + node.seed) * 0.07;
+      if (node.motion === "pulse") scale *= 1 + Math.sin(tSec * 4.5 * motionMul + node.seed) * 0.07 * motionMul;
+      // When motionIntensity is upgraded > 1.05 via 3D feedback, add subtle breathing life even to "none" nodes
+      if (node.motion === "none" && motionMul > 1.05) {
+        const extraBreath = Math.sin(tSec * 2.6 * motionMul + node.seed) * 0.028 * (motionMul - 1.0);
+        scale *= 1 + extraBreath;
+        node.mesh.rotation.y = node.baseRy + Math.sin(tSec * 1.15 * motionMul + node.seed) * 0.08 * (motionMul - 1.0);
+      }
 
       node.mesh.position.set(ex, ey, ez);
       node.mesh.scale.setScalar(scale);
@@ -3641,7 +3819,8 @@ export class Maou3DStage {
       if (p.hardIceGroup) p.hardIceGroup.visible = isFrozen;
       if (p.conesGroup) {
         p.conesGroup.visible = isDone;
-        p.conesGroup.rotation.y = Math.sin(tSec * 1.4) * 0.22;
+        p.conesGroup.rotation.y = Math.sin(tSec * 1.4 * motionMul) * 0.22 * motionMul;
+        p.conesGroup.position.y = Math.sin(tSec * 2.6 * motionMul) * 0.025 * Math.max(0, motionMul - 0.8);
       }
       if (p.iceBucket) p.iceBucket.visible = sceneNum >= 3 || phase === "JADI" || isDone;
       if (p.iceGroup) p.iceGroup.visible = sceneNum >= 3 || phase === "JADI" || isDone;
@@ -3804,6 +3983,7 @@ export class Maou3DStage {
       });
     }
 
+    this.updateAmbientParticles(tSec, phase);
     this.renderer.render(this.scene, this.camera);
   }
 }
