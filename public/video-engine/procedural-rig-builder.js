@@ -4,7 +4,7 @@
 
 import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js";
 
-function createExtrudedPolygonGeo(points2D, depth = 0.12) {
+export function createExtrudedPolygonGeo(points2D, depth = 0.12) {
   if (
     typeof THREE.Shape !== "function" ||
     typeof THREE.ExtrudeGeometry !== "function" ||
@@ -31,17 +31,17 @@ function createExtrudedPolygonGeo(points2D, depth = 0.12) {
   return geo;
 }
 
-function createLatheGeo(points2D) {
+export function createLatheGeo(points2D, segments = 28) {
   if (typeof THREE.LatheGeometry !== "function" || !Array.isArray(points2D) || points2D.length < 3) {
     return new THREE.CylinderGeometry(0.2, 0.26, 0.65, 20);
   }
   const pts = points2D.map(([r, y]) => new THREE.Vector2(Math.max(0.004, Math.abs(r)), y));
-  const geo = new THREE.LatheGeometry(pts, 28);
+  const geo = new THREE.LatheGeometry(pts, segments);
   geo.computeVertexNormals?.();
   return geo;
 }
 
-function createTubeSplineGeo(points3D, radius = 0.05) {
+export function createTubeSplineGeo(points3D, radius = 0.05) {
   if (!Array.isArray(points3D) || points3D.length < 2) {
     return new THREE.CylinderGeometry(radius, radius, 0.6, 12);
   }
@@ -55,13 +55,14 @@ function createTubeSplineGeo(points3D, radius = 0.05) {
   return new THREE.TubeGeometry(curve, 24, Math.max(0.015, radius), 10, false);
 }
 
-function createBevelBoxGeo(w = 0.4, h = 0.4, d = 0.4) {
+export function createBevelBoxGeo(w = 0.4, h = 0.4, d = 0.4, radiusOverride = null) {
   if (typeof THREE.Shape !== "function" || typeof THREE.ExtrudeGeometry !== "function") {
     return new THREE.BoxGeometry(w, h, d);
   }
-  const r = Math.min(0.05, w * 0.22, h * 0.22, d * 0.22);
-  const hw = w / 2 - r;
-  const hh = h / 2 - r;
+  const maxR = Math.min(w * 0.24, h * 0.24, d * 0.24);
+  const r = Number.isFinite(Number(radiusOverride)) ? Math.min(Number(radiusOverride), maxR) : Math.min(0.055, maxR);
+  const hw = Math.max(0.015, w / 2 - r);
+  const hh = Math.max(0.015, h / 2 - r);
   const s = new THREE.Shape();
   s.moveTo(-hw, -hh - r);
   s.lineTo(hw, -hh - r);

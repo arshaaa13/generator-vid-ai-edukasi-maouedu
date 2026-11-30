@@ -21,6 +21,12 @@ import { researchAndPlanVisualWorld } from "./lib/video-ai/visual-researcher.js"
 import { critiqueAndRefineRenderedFrame } from "./lib/video-ai/visual-critic.js";
 import { verifyAccessPin } from "./lib/supabase/server.js";
 import {
+  enqueueMissing3DAssetJob,
+  fetchActive3DAssetCatalog,
+  list3DAssetJobs,
+  registerCatalog3DAsset
+} from "./lib/supabase/assets-3d.js";
+import {
   evaluateSceneWithDirectorGate,
   evolveDirectorPlaybook,
   fetchActiveDirectorContext,
@@ -380,6 +386,53 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === "/api/director/playbook" && req.method === "GET") {
       return sendJson(res, 200, { ok: true, ...(await fetchActiveDirectorContext()) });
+    }
+
+    if (pathname === "/api/assets-3d" || pathname === "/api/assets-3d/") {
+      if (req.method === "GET") {
+        const category = parsedUrl.searchParams.get("category") || "";
+        const includeBuiltinSeed = parsedUrl.searchParams.get("includeSeed") !== "0";
+        const includeJobs = parsedUrl.searchParams.get("includeJobs") === "1";
+        const status = parsedUrl.searchParams.get("status") || "";
+        const catalog = await fetchActive3DAssetCatalog({ category, includeBuiltinSeed });
+        const payload = { ...catalog };
+        if (includeJobs) {
+          const jobsRes = await list3DAssetJobs({ status });
+          payload.jobs = jobsRes.jobs || [];
+          payload.jobsSchemaReady = jobsRes.schemaReady;
+        }
+        return sendJson(res, 200, payload);
+      }
+      if (req.method === "POST") {
+        const auth = verifyAccessPin(req);
+        if (!auth.ok) return sendJson(res, auth.status, { ok: false, error: auth.error });
+        const body = await readJsonBody(req);
+        const action = String(body?.action || "enqueue").trim().toLowerCase();
+        if (action === "register") {
+          const reg = await registerCatalog3DAsset({
+            slug: body?.slug || "",
+            name: body?.name || body?.objectName || "",
+            category: body?.category || "",
+            tags: Array.isArray(body?.tags) ? body.tags : [],
+            glbUrl: body?.glbUrl || body?.glb_url || "",
+            targetSize: body?.targetSize ?? body?.target_size ?? 1.6,
+            defaultMotion: body?.defaultMotion || body?.default_motion || "idle_float",
+            polyCount: body?.polyCount ?? body?.poly_count ?? null,
+            sourceQuality: body?.sourceQuality || body?.source_quality || "studio_kaggle"
+          });
+          return sendJson(res, 200, reg);
+        }
+        const queued = await enqueueMissing3DAssetJob({
+          objectName: body?.objectName || body?.object_name || "",
+          slug: body?.slug || "",
+          visualPrompt: body?.visualPrompt || body?.visual_prompt || "",
+          styleGuide: body?.styleGuide || body?.style_guide || "",
+          category: body?.category || "",
+          priority: body?.priority ?? 5,
+          requestedFrom: body?.requestedFrom || body?.requested_from || "api_manual"
+        });
+        return sendJson(res, 200, queued);
+      }
     }
 
     if (pathname === "/api/director/ingest-vt" && req.method === "POST") {

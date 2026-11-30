@@ -6,87 +6,426 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
+import {
+  createExtrudedPolygonGeo,
+  createLatheGeo,
+  createTubeSplineGeo,
+  createBevelBoxGeo
+} from "./video-engine/procedural-rig-builder.js";
 
 const DRACO_DECODER_CDN_PATH =
   "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/gltf/";
 const GLB_FETCH_TIMEOUT_MS = 10_000;
 
 // ============================================================================
-// 1. PROCEDURAL TEXTURES & BEVELED GEOMETRY HELPERS
+// 1. PROCEDURAL 512x512 PBR TEXTURES (MAP + BUMPMAP + ROUGHNESSMAP) & HELPERS
 // ============================================================================
-function createBrickTexture() {
-  const c = document.createElement("canvas");
-  c.width = 256;
-  c.height = 256;
-  const g = c.getContext("2d");
-  g.fillStyle = "#e2d5c1";
-  g.fillRect(0, 0, 256, 256);
-  for (let r = 0; r < 8; r++) {
-    const off = (r % 2) * 32;
-    for (let col = -1; col <= 4; col++) {
-      g.fillStyle = (r + col) % 2 === 0 ? "#b8432e" : "#9e3624";
-      g.fillRect(col * 64 + off + 3, r * 32 + 3, 58, 26);
+function configureCanvasTexture(canvas, { repeatX = 1, repeatY = 1, isColor = true } = {}) {
+  const tex = new THREE.CanvasTexture(canvas);
+  if (typeof THREE.RepeatWrapping !== "undefined") {
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+  }
+  tex.repeat?.set?.(repeatX, repeatY);
+  if (isColor && "colorSpace" in tex && THREE.SRGBColorSpace) {
+    tex.colorSpace = THREE.SRGBColorSpace;
+  }
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function deterministicHash(x, y, seed = 1) {
+  const n = Math.sin(x * 127.1 + y * 311.7 + seed * 74.7) * 43758.5453123;
+  return n - Math.floor(n);
+}
+
+/**
+ * Generates paired 512x512 procedural PBR maps (albedo map + bumpMap + roughnessMap)
+ * for core studio materials: wood, metal, ice, stone, plastic.
+ */
+function createPbrMaterialSet(type = "plastic") {
+  const size = 512;
+  const cMap = document.createElement("canvas");
+  const cBump = document.createElement("canvas");
+  const cRough = document.createElement("canvas");
+  cMap.width = cBump.width = cRough.width = size;
+  cMap.height = cBump.height = cRough.height = size;
+  const gM = cMap.getContext("2d");
+  const gB = cBump.getContext("2d");
+  const gR = cRough.getContext("2d");
+
+  let bumpScale = 0.03;
+  let roughness = 0.45;
+  let metalness = 0.1;
+  let repeatX = 2;
+  let repeatY = 2;
+
+  if (type === "wood") {
+    bumpScale = 0.038;
+    roughness = 0.56;
+    metalness = 0.04;
+    gM.fillStyle = "#c98542";
+    gM.fillRect(0, 0, size, size);
+    gB.fillStyle = "#888888";
+    gB.fillRect(0, 0, size, size);
+    gR.fillStyle = "#949494";
+    gR.fillRect(0, 0, size, size);
+
+    // Subtle plank horizontal seams + multi-wave organic wood grain
+    for (let y = 0; y < size; y += 3) {
+      const wave = Math.sin(y * 0.045) * 14 + Math.cos(y * 0.12) * 5;
+      const darkBand = Math.sin((y + wave) * 0.14);
+      const grainAlpha = 0.08 + Math.abs(darkBand) * 0.18;
+      gM.fillStyle = darkBand > 0 ? `rgba(92, 44, 14, ${grainAlpha.toFixed(3)})` : `rgba(255, 224, 178, ${(grainAlpha * 0.65).toFixed(3)})`;
+      gM.fillRect(0, y, size, 3);
+
+      const bVal = Math.round(128 + darkBand * 38);
+      gB.fillStyle = `rgb(${bVal},${bVal},${bVal})`;
+      gB.fillRect(0, y, size, 3);
+
+      const rVal = Math.round(145 - darkBand * 28);
+      gR.fillStyle = `rgb(${rVal},${rVal},${rVal})`;
+      gR.fillRect(0, y, size, 3);
+    }
+    // Wood knots & plank bevel joints
+    for (let p = 1; p <= 3; p++) {
+      const py = p * 128;
+      gM.fillStyle = "rgba(62, 28, 10, 0.42)";
+      gM.fillRect(0, py - 2, size, 4);
+      gB.fillStyle = "#222222";
+      gB.fillRect(0, py - 2, size, 4);
+      gR.fillStyle = "#e0e0e0";
+      gR.fillRect(0, py - 2, size, 4);
+    }
+    for (let k = 0; k < 5; k++) {
+      const kx = 70 + ((k * 107) % 380);
+      const ky = 48 + ((k * 97) % 416);
+      gM.strokeStyle = "rgba(74, 34, 10, 0.28)";
+      gM.lineWidth = 3;
+      gM.beginPath();
+      gM.ellipse?.(kx, ky, 28, 11, 0, 0, Math.PI * 2);
+      gM.stroke();
+      gB.strokeStyle = "#4a4a4a";
+      gB.lineWidth = 2;
+      gB.beginPath();
+      gB.ellipse?.(kx, ky, 28, 11, 0, 0, Math.PI * 2);
+      gB.stroke();
+    }
+  } else if (type === "metal") {
+    bumpScale = 0.022;
+    roughness = 0.28;
+    metalness = 0.78;
+    repeatX = 1.5;
+    repeatY = 1.5;
+    gM.fillStyle = "#d8e0ea";
+    gM.fillRect(0, 0, size, size);
+    gB.fillStyle = "#808080";
+    gB.fillRect(0, 0, size, size);
+    gR.fillStyle = "#525252";
+    gR.fillRect(0, 0, size, size);
+
+    // Brushed anisotropic metal streaks
+    for (let y = 0; y < size; y += 2) {
+      const h = deterministicHash(y, 13, 3);
+      const tone = Math.round(202 + (h - 0.5) * 38);
+      gM.fillStyle = `rgb(${tone},${tone + 4},${tone + 10})`;
+      gM.fillRect(0, y, size, 2);
+
+      const bv = Math.round(128 + (h - 0.5) * 44);
+      gB.fillStyle = `rgb(${bv},${bv},${bv})`;
+      gB.fillRect(0, y, size, 2);
+
+      const rv = Math.round(78 + (h - 0.5) * 34);
+      gR.fillStyle = `rgb(${rv},${rv},${rv})`;
+      gR.fillRect(0, y, size, 2);
+    }
+    // Subtle machined panel seam + specular scratches
+    gM.strokeStyle = "rgba(15, 23, 42, 0.16)";
+    gM.lineWidth = 2;
+    gM.strokeRect?.(8, 8, size - 16, size - 16);
+    gB.strokeStyle = "#3a3a3a";
+    gB.lineWidth = 3;
+    gB.strokeRect?.(8, 8, size - 16, size - 16);
+    for (let s = 0; s < 36; s++) {
+      const sx = deterministicHash(s, 1, 7) * size;
+      const sy = deterministicHash(s, 2, 7) * size;
+      const len = 24 + deterministicHash(s, 3, 7) * 75;
+      gR.strokeStyle = "rgba(195, 195, 195, 0.35)";
+      gR.lineWidth = 1.5;
+      gR.beginPath();
+      gR.moveTo(sx, sy);
+      gR.lineTo(sx + len, sy + (deterministicHash(s, 4, 7) - 0.5) * 14);
+      gR.stroke();
+    }
+  } else if (type === "ice") {
+    bumpScale = 0.045;
+    roughness = 0.16;
+    metalness = 0.08;
+    repeatX = 1.5;
+    repeatY = 1.5;
+    gM.fillStyle = "#dcf4ff";
+    gM.fillRect(0, 0, size, size);
+    gB.fillStyle = "#888888";
+    gB.fillRect(0, 0, size, size);
+    gR.fillStyle = "#303030";
+    gR.fillRect(0, 0, size, size);
+
+    // Crystalline ice facets & frost fractures
+    for (let i = 0; i < 65; i++) {
+      const x1 = deterministicHash(i, 1, 11) * size;
+      const y1 = deterministicHash(i, 2, 11) * size;
+      const rad = 22 + deterministicHash(i, 3, 11) * 68;
+      const bright = i % 2 === 0;
+      gM.fillStyle = bright ? "rgba(255,255,255,0.28)" : "rgba(125,211,252,0.24)";
+      gM.beginPath();
+      gM.moveTo(x1, y1 - rad * 0.6);
+      gM.lineTo(x1 + rad * 0.7, y1 + rad * 0.2);
+      gM.lineTo(x1 - rad * 0.5, y1 + rad * 0.7);
+      gM.closePath?.();
+      gM.fill();
+
+      const bv = bright ? 185 : 95;
+      gB.fillStyle = `rgba(${bv},${bv},${bv},0.45)`;
+      gB.beginPath();
+      gB.moveTo(x1, y1 - rad * 0.6);
+      gB.lineTo(x1 + rad * 0.7, y1 + rad * 0.2);
+      gB.lineTo(x1 - rad * 0.5, y1 + rad * 0.7);
+      gB.closePath?.();
+      gB.fill();
+
+      gR.fillStyle = bright ? "rgba(25,25,25,0.45)" : "rgba(125,125,125,0.45)";
+      gR.beginPath();
+      gR.arc(x1, y1, rad * 0.35, 0, Math.PI * 2);
+      gR.fill();
+    }
+    // Sharp micro-cracks
+    for (let c = 0; c < 28; c++) {
+      const x0 = deterministicHash(c, 5, 19) * size;
+      const y0 = deterministicHash(c, 6, 19) * size;
+      const x1 = x0 + (deterministicHash(c, 7, 19) - 0.5) * 140;
+      const y1 = y0 + (deterministicHash(c, 8, 19) - 0.5) * 140;
+      gM.strokeStyle = "rgba(255,255,255,0.68)";
+      gM.lineWidth = 2;
+      gM.beginPath();
+      gM.moveTo(x0, y0);
+      gM.lineTo(x1, y1);
+      gM.stroke();
+      gB.strokeStyle = "#ffffff";
+      gB.lineWidth = 2;
+      gB.beginPath();
+      gB.moveTo(x0, y0);
+      gB.lineTo(x1, y1);
+      gB.stroke();
+    }
+  } else if (type === "stone") {
+    bumpScale = 0.055;
+    roughness = 0.86;
+    metalness = 0.04;
+    repeatX = 2;
+    repeatY = 2;
+    gM.fillStyle = "#9ca3af";
+    gM.fillRect(0, 0, size, size);
+    gB.fillStyle = "#808080";
+    gB.fillRect(0, 0, size, size);
+    gR.fillStyle = "#cfcfcf";
+    gR.fillRect(0, 0, size, size);
+
+    // Mineral aggregate speckles, pores & concrete mottling
+    for (let i = 0; i < 900; i++) {
+      const x = deterministicHash(i, 1, 29) * size;
+      const y = deterministicHash(i, 2, 29) * size;
+      const r = 1.5 + deterministicHash(i, 3, 29) * 5.5;
+      const v = deterministicHash(i, 4, 29);
+      const shade = Math.round(112 + v * 90);
+      gM.fillStyle = `rgba(${shade},${shade},${shade + 4},0.42)`;
+      gM.beginPath();
+      gM.arc(x, y, r, 0, Math.PI * 2);
+      gM.fill();
+
+      const bv = Math.round(68 + v * 140);
+      gB.fillStyle = `rgba(${bv},${bv},${bv},0.55)`;
+      gB.beginPath();
+      gB.arc(x, y, r, 0, Math.PI * 2);
+      gB.fill();
+
+      const rv = Math.round(180 + (1 - v) * 65);
+      gR.fillStyle = `rgba(${rv},${rv},${rv},0.45)`;
+      gR.beginPath();
+      gR.arc(x, y, r * 1.15, 0, Math.PI * 2);
+      gR.fill();
+    }
+    // Fine stress hairlines
+    for (let k = 0; k < 14; k++) {
+      const x0 = deterministicHash(k, 9, 31) * size;
+      const y0 = deterministicHash(k, 10, 31) * size;
+      gB.strokeStyle = "#2b2b2b";
+      gB.lineWidth = 1.8;
+      gB.beginPath();
+      gB.moveTo(x0, y0);
+      gB.lineTo(x0 + (deterministicHash(k, 11, 31) - 0.5) * 90, y0 + (deterministicHash(k, 12, 31) - 0.5) * 90);
+      gB.stroke();
+    }
+  } else {
+    // Stylized studio satin plastic (Blender clay/toy diorama finish!)
+    bumpScale = 0.014;
+    roughness = 0.36;
+    metalness = 0.08;
+    repeatX = 1.5;
+    repeatY = 1.5;
+    gM.fillStyle = "#f4f6f9";
+    gM.fillRect(0, 0, size, size);
+    gB.fillStyle = "#808080";
+    gB.fillRect(0, 0, size, size);
+    gR.fillStyle = "#6e6e6e";
+    gR.fillRect(0, 0, size, size);
+
+    // Subtle soft micro-pebble & studio sheen variation
+    for (let i = 0; i < 420; i++) {
+      const x = deterministicHash(i, 1, 41) * size;
+      const y = deterministicHash(i, 2, 41) * size;
+      const r = 2 + deterministicHash(i, 3, 41) * 7;
+      const v = deterministicHash(i, 4, 41);
+      const tone = Math.round(234 + v * 20);
+      gM.fillStyle = `rgba(${tone},${tone},${tone},0.22)`;
+      gM.beginPath();
+      gM.arc(x, y, r, 0, Math.PI * 2);
+      gM.fill();
+
+      const bv = Math.round(118 + v * 24);
+      gB.fillStyle = `rgba(${bv},${bv},${bv},0.35)`;
+      gB.beginPath();
+      gB.arc(x, y, r * 0.7, 0, Math.PI * 2);
+      gB.fill();
+
+      const rv = Math.round(84 + v * 42);
+      gR.fillStyle = `rgba(${rv},${rv},${rv},0.35)`;
+      gR.beginPath();
+      gR.arc(x, y, r, 0, Math.PI * 2);
+      gR.fill();
     }
   }
+
+  return {
+    type,
+    resolution: size,
+    map: configureCanvasTexture(cMap, { repeatX, repeatY, isColor: true }),
+    bumpMap: configureCanvasTexture(cBump, { repeatX, repeatY, isColor: false }),
+    roughnessMap: configureCanvasTexture(cRough, { repeatX, repeatY, isColor: false }),
+    bumpScale,
+    roughness,
+    metalness
+  };
+}
+
+function createStudioPbrLibrary() {
+  return {
+    wood: createPbrMaterialSet("wood"),
+    metal: createPbrMaterialSet("metal"),
+    ice: createPbrMaterialSet("ice"),
+    stone: createPbrMaterialSet("stone"),
+    plastic: createPbrMaterialSet("plastic")
+  };
+}
+
+function createContactShadowTexture() {
+  const size = 256;
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const g = c.getContext("2d");
+  g.clearRect(0, 0, size, size);
+  if (typeof g.createRadialGradient === "function") {
+    const grad = g.createRadialGradient(size / 2, size / 2, 6, size / 2, size / 2, size * 0.48);
+    grad.addColorStop(0.0, "rgba(6, 10, 20, 0.56)");
+    grad.addColorStop(0.45, "rgba(8, 12, 24, 0.30)");
+    grad.addColorStop(0.78, "rgba(8, 12, 24, 0.09)");
+    grad.addColorStop(1.0, "rgba(8, 12, 24, 0.0)");
+    g.fillStyle = grad;
+    g.fillRect(0, 0, size, size);
+  } else {
+    g.fillStyle = "rgba(8, 12, 24, 0.38)";
+    g.beginPath();
+    g.arc(size / 2, size / 2, size * 0.42, 0, Math.PI * 2);
+    g.fill();
+  }
   const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(3, 2);
+  tex.needsUpdate = true;
   return tex;
+}
+
+function createContactShadowMesh(contactTex, radiusX = 0.55, radiusZ = 0.45, opacity = 0.52) {
+  const mat = new THREE.MeshBasicMaterial({
+    map: contactTex || null,
+    color: 0xffffff,
+    transparent: true,
+    opacity,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(radiusX * 2, radiusZ * 2), mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.renderOrder = 1;
+  mesh.userData = { isContactShadow: true, noOutline: true, baseOpacity: opacity };
+  return mesh;
+}
+
+function createBrickTexture() {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 512;
+  const g = c.getContext("2d");
+  g.fillStyle = "#e2d5c1";
+  g.fillRect(0, 0, 512, 512);
+  for (let r = 0; r < 10; r++) {
+    const off = (r % 2) * 52;
+    for (let col = -1; col <= 6; col++) {
+      g.fillStyle = (r + col) % 2 === 0 ? "#b8432e" : "#9e3624";
+      g.fillRect(col * 104 + off + 5, r * 52 + 5, 94, 42);
+      g.fillStyle = "rgba(255, 224, 194, 0.14)";
+      g.fillRect(col * 104 + off + 5, r * 52 + 5, 94, 7);
+    }
+  }
+  return configureCanvasTexture(c, { repeatX: 3, repeatY: 2, isColor: true });
 }
 
 function createTileTexture() {
   const c = document.createElement("canvas");
-  c.width = 256;
-  c.height = 256;
+  c.width = 512;
+  c.height = 512;
   const g = c.getContext("2d");
-  g.fillStyle = "#e2e8f0";
-  g.fillRect(0, 0, 256, 256);
+  g.fillStyle = "#d8e0ea";
+  g.fillRect(0, 0, 512, 512);
   for (let r = 0; r < 4; r++) {
     for (let col = 0; col < 4; col++) {
       g.fillStyle = (r + col) % 2 === 0 ? "#fef3c7" : "#fffbeb";
-      g.fillRect(col * 64 + 3, r * 64 + 3, 58, 58);
+      g.fillRect(col * 128 + 5, r * 128 + 5, 118, 118);
+      g.fillStyle = "rgba(255, 255, 255, 0.35)";
+      g.fillRect(col * 128 + 5, r * 128 + 5, 118, 10);
     }
   }
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(4, 2.5);
-  return tex;
+  return configureCanvasTexture(c, { repeatX: 4, repeatY: 2.5, isColor: true });
 }
 
 function createWoodTexture() {
-  const c = document.createElement("canvas");
-  c.width = 256;
-  c.height = 256;
-  const g = c.getContext("2d");
-  g.fillStyle = "#cc803c";
-  g.fillRect(0, 0, 256, 256);
-  for (let y = 0; y < 256; y += 6) {
-    g.fillStyle = y % 18 === 0 ? "rgba(88, 38, 10, 0.25)" : "rgba(255, 224, 178, 0.14)";
-    g.fillRect(0, y, 256, 3);
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(2, 2);
-  return tex;
+  return createPbrMaterialSet("wood").map;
 }
 
 function createSoilTexture() {
   const c = document.createElement("canvas");
-  c.width = 256;
-  c.height = 256;
+  c.width = 512;
+  c.height = 512;
   const g = c.getContext("2d");
   g.fillStyle = "#8a562e";
-  g.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 115; i++) {
+  g.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 320; i++) {
     g.fillStyle = i % 3 === 0 ? "#5c3619" : i % 3 === 1 ? "#a86f42" : "#d6ab7c";
     g.beginPath();
-    g.arc((i * 53) % 256, (i * 97) % 256, 3 + (i % 6), 0, Math.PI * 2);
+    g.arc((i * 83) % 512, (i * 149) % 512, 4 + (i % 10), 0, Math.PI * 2);
     g.fill();
   }
-  return new THREE.CanvasTexture(c);
+  return configureCanvasTexture(c, { repeatX: 2, repeatY: 2, isColor: true });
 }
 
 function createWireMeshTexture() {
@@ -358,36 +697,9 @@ function addSovereignPlinth(group, w = 5.4, d = 3.2, yTop = 0.0, accentHex = 0xf
   });
 }
 
-// Smooth Blender-Style Rounded Bevel Box Geometry
+// Smooth Blender-Style Rounded Bevel Box Geometry (backed by procedural-rig-builder.js!)
 function createRoundedBoxGeometry(w = 1, h = 1, d = 1, r = 0.08) {
-  const rad = Math.min(r, w * 0.28, h * 0.28, d * 0.28);
-  if (typeof THREE.Shape !== "function" || typeof THREE.ExtrudeGeometry !== "function") {
-    return new THREE.BoxGeometry(w, h, d);
-  }
-  const shape = new THREE.Shape();
-  const hw = Math.max(0.02, w / 2 - rad);
-  const hh = Math.max(0.02, h / 2 - rad);
-  shape.moveTo(-hw, -hh - rad);
-  shape.lineTo(hw, -hh - rad);
-  shape.quadraticCurveTo(hw + rad, -hh - rad, hw + rad, -hh);
-  shape.lineTo(hw + rad, hh);
-  shape.quadraticCurveTo(hw + rad, hh + rad, hw, hh + rad);
-  shape.lineTo(-hw, hh + rad);
-  shape.quadraticCurveTo(-hw - rad, hh + rad, -hw - rad, hh);
-  shape.lineTo(-hw - rad, -hh);
-  shape.quadraticCurveTo(-hw - rad, -hh - rad, -hw, -hh - rad);
-
-  const depth = Math.max(0.02, d - rad * 2);
-  const geom = new THREE.ExtrudeGeometry(shape, {
-    depth,
-    bevelEnabled: true,
-    bevelSegments: 2,
-    steps: 1,
-    bevelSize: rad,
-    bevelThickness: rad
-  });
-  geom.translate(0, 0, -depth / 2);
-  return geom;
+  return createBevelBoxGeo(w, h, d, r);
 }
 
 function easeOutBack(x) {
@@ -397,64 +709,202 @@ function easeOutBack(x) {
   return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
 }
 
+function easeInOutCubic(x) {
+  const t = Math.max(0, Math.min(1, x));
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function easeOutCubic(x) {
+  const t = Math.max(0, Math.min(1, x));
+  return 1 - Math.pow(1 - t, 3);
+}
+
 // ============================================================================
-// 2. ARTICULATED 3D "IPUL" CHARACTER (@untabiru5 & @dhotscliper Style!)
+// 2. ARTICULATED 3D "IPUL" CHARACTER v2 (Expressive Face, Elbows, Lip-Sync & Contact Shadow)
 // ============================================================================
-function createHumanWorkerRig() {
+function createHumanWorkerRig(contactShadowTex = null) {
   const root = new THREE.Group();
-  const skinMat = new THREE.MeshStandardMaterial({ color: 0xebb68c, roughness: 0.48 });
-  const hoodieMat = new THREE.MeshStandardMaterial({ color: 0x0d9488, roughness: 0.5 });
-  const pantsMat = new THREE.MeshStandardMaterial({ color: 0x1e3a5f, roughness: 0.65 });
-  const shoeMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 });
-  const hairMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.75 });
+  const skinMat = new THREE.MeshStandardMaterial({ color: 0xf0bc92, roughness: 0.44, metalness: 0.02 });
+  const blushMat = new THREE.MeshStandardMaterial({ color: 0xfb7185, roughness: 0.65, transparent: true, opacity: 0.34 });
+  const hoodieMat = new THREE.MeshStandardMaterial({ color: 0x0d9488, roughness: 0.48, metalness: 0.04 });
+  const hoodieDarkMat = new THREE.MeshStandardMaterial({ color: 0x0f766e, roughness: 0.55 });
+  const pantsMat = new THREE.MeshStandardMaterial({ color: 0x1e3a5f, roughness: 0.62 });
+  const shoeMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.36 });
+  const shoeSoleMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.72 });
+  const hairMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.7 });
+
+  // Grounding Soft Contact Shadow beneath Ipul's feet
+  const contactShadow = createContactShadowMesh(contactShadowTex, 0.42, 0.34, 0.5);
+  contactShadow.position.set(0, 0.014, 0.02);
+  root.add(contactShadow);
 
   const hips = new THREE.Group();
   hips.position.y = 0.68;
   root.add(hips);
 
-  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.36, 10, 16), hoodieMat);
+  // Sculpted Upper Body Pivot (for breathing, squash-and-stretch & anticipation lean)
+  const chest = new THREE.Group();
+  hips.add(chest);
+
+  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.235, 0.35, 12, 20), hoodieMat);
   torso.position.y = 0.32;
   torso.castShadow = true;
-  hips.add(torso);
+  chest.add(torso);
 
-  // Cute white vertical shirt buttons (matches dhotscliper ref_3.jpg!)
+  // Stylized Hoodie Collar & Waist Hem Ring
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.042, 10, 22), hoodieDarkMat);
+  collar.rotation.x = Math.PI / 2;
+  collar.position.set(0, 0.54, 0.01);
+  chest.add(collar);
+
+  const hemRing = new THREE.Mesh(new THREE.TorusGeometry(0.225, 0.028, 8, 22), hoodieDarkMat);
+  hemRing.rotation.x = Math.PI / 2;
+  hemRing.position.set(0, 0.11, 0);
+  chest.add(hemRing);
+
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.078, 0.13, 12), skinMat);
+  neck.position.set(0, 0.59, 0);
+  chest.add(neck);
+
+  // Cute white vertical shirt buttons
   const btnGroup = new THREE.Group();
-  const btnMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+  const btnMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3 });
   [0.44, 0.32, 0.2].forEach((by) => {
-    const b = new THREE.Mesh(new THREE.SphereGeometry(0.022, 6, 6), btnMat);
+    const b = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), btnMat);
     b.position.set(0, by, 0.235);
     btnGroup.add(b);
   });
-  hips.add(btnGroup);
+  chest.add(btnGroup);
 
   const head = new THREE.Group();
-  head.position.y = 0.72;
-  hips.add(head);
+  head.position.y = 0.74;
+  chest.add(head);
 
-  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.235, 20, 18), skinMat);
+  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.238, 24, 20), skinMat);
+  skull.scale.set(1.0, 1.03, 0.98);
   skull.castShadow = true;
   head.add(skull);
 
+  // Stylized Hair Cap + Front Fringe Tuft
   const hairTop = new THREE.Mesh(
-    new THREE.SphereGeometry(0.242, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.54),
+    new THREE.SphereGeometry(0.246, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.56),
     hairMat
   );
-  hairTop.position.y = 0.025;
+  hairTop.position.set(0, 0.028, -0.008);
   head.add(hairTop);
 
-  const eyeMat = new THREE.MeshBasicMaterial({ color: 0x111827 });
-  const lEye = new THREE.Mesh(new THREE.SphereGeometry(0.024, 8, 8), eyeMat);
-  lEye.position.set(-0.075, 0.02, 0.215);
-  head.add(lEye);
-  const rEye = lEye.clone();
-  rEye.position.x = 0.075;
-  head.add(rEye);
+  const hairBang = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.11, 6, 10), hairMat);
+  hairBang.position.set(0.055, 0.155, 0.185);
+  hairBang.rotation.set(0.25, 0.18, -0.68);
+  head.add(hairBang);
+
+  // Little Rounded Ears
+  [-0.228, 0.228].forEach((ex) => {
+    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.046, 10, 10), skinMat);
+    ear.scale.set(0.62, 1.05, 0.85);
+    ear.position.set(ex, -0.005, -0.01);
+    head.add(ear);
+  });
+
+  // Expressive Eyes (White Sclera + Glossy Dark Iris + Catchlight + Animated Blink Eyelids!)
+  const scleraMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.18 });
+  const irisMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.12, metalness: 0.1 });
+  const highlightMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const eyelidMat = new THREE.MeshStandardMaterial({ color: 0xe6ad82, roughness: 0.48 });
+
+  const buildEyeUnit = (sideSign) => {
+    const eyeGrp = new THREE.Group();
+    eyeGrp.position.set(sideSign * 0.082, 0.026, 0.198);
+
+    const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.042, 14, 12), scleraMat);
+    sclera.scale.set(0.95, 1.08, 0.65);
+    eyeGrp.add(sclera);
+
+    const iris = new THREE.Mesh(new THREE.SphereGeometry(0.026, 12, 10), irisMat);
+    iris.position.set(0, -0.002, 0.022);
+    iris.scale.set(0.95, 1.05, 0.55);
+    eyeGrp.add(iris);
+
+    const glint = new THREE.Mesh(new THREE.SphereGeometry(0.009, 8, 8), highlightMat);
+    glint.position.set(0.009, 0.011, 0.036);
+    eyeGrp.add(glint);
+
+    const eyelid = new THREE.Mesh(new THREE.SphereGeometry(0.046, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.52), eyelidMat);
+    eyelid.scale.set(1.0, 1.08, 0.72);
+    eyelid.rotation.x = -0.78;
+    eyelid.userData.noOutline = true;
+    eyeGrp.add(eyelid);
+
+    head.add(eyeGrp);
+    return { eyeGrp, eyelid };
+  };
+  const leftEyeUnit = buildEyeUnit(-1);
+  const rightEyeUnit = buildEyeUnit(1);
+
+  // Expressive Eyebrows (animated per mood: panic / focused / celebrate!)
+  const browMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.6 });
+  const leftBrow = new THREE.Mesh(new THREE.CapsuleGeometry(0.013, 0.056, 6, 8), browMat);
+  leftBrow.rotation.z = Math.PI / 2;
+  leftBrow.position.set(-0.082, 0.088, 0.214);
+  leftBrow.userData.noOutline = true;
+  head.add(leftBrow);
+
+  const rightBrow = new THREE.Mesh(new THREE.CapsuleGeometry(0.013, 0.056, 6, 8), browMat);
+  rightBrow.rotation.z = Math.PI / 2;
+  rightBrow.position.set(0.082, 0.088, 0.214);
+  rightBrow.userData.noOutline = true;
+  head.add(rightBrow);
+
+  // Small Stylized Nose & Rosy Cheek Blushes
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.024, 10, 10), skinMat);
+  nose.scale.set(1.05, 0.85, 1.15);
+  nose.position.set(0, -0.018, 0.236);
+  head.add(nose);
+
+  [-0.125, 0.125].forEach((bx) => {
+    const blush = new THREE.Mesh(new THREE.SphereGeometry(0.028, 10, 8), blushMat);
+    blush.scale.set(1.2, 0.62, 0.35);
+    blush.position.set(bx, -0.036, 0.195);
+    blush.userData.noOutline = true;
+    head.add(blush);
+  });
+
+  // Articulated Audio-Synced Mouth (closed smile lip + dynamic open oral cavity + tongue!)
+  const mouth = new THREE.Group();
+  mouth.position.set(0, -0.088, 0.214);
+  head.add(mouth);
+
+  const mouthInner = new THREE.Mesh(
+    new THREE.SphereGeometry(0.042, 12, 10),
+    new THREE.MeshStandardMaterial({ color: 0x5b1224, roughness: 0.55 })
+  );
+  mouthInner.scale.set(1.15, 0.28, 0.45);
+  mouthInner.userData.noOutline = true;
+  mouth.add(mouthInner);
+
+  const mouthTongue = new THREE.Mesh(
+    new THREE.SphereGeometry(0.024, 10, 8),
+    new THREE.MeshStandardMaterial({ color: 0xf43f5e, roughness: 0.42 })
+  );
+  mouthTongue.position.set(0, -0.012, 0.008);
+  mouthTongue.scale.set(1.0, 0.45, 0.45);
+  mouthTongue.userData.noOutline = true;
+  mouth.add(mouthTongue);
+
+  const mouthSmileBar = new THREE.Mesh(
+    new THREE.TorusGeometry(0.036, 0.0075, 6, 14, Math.PI),
+    new THREE.MeshBasicMaterial({ color: 0x3f1d1d })
+  );
+  mouthSmileBar.rotation.z = Math.PI;
+  mouthSmileBar.position.set(0, 0.01, 0.014);
+  mouthSmileBar.userData.noOutline = true;
+  mouth.add(mouthSmileBar);
 
   // @dhotscliper Yellow Farmer Caping Hat with crisp dark outline rim!
   const capingGroup = new THREE.Group();
   const capingCone = new THREE.Mesh(
     new THREE.ConeGeometry(0.58, 0.24, 24),
-    new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.65 })
+    new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.62 })
   );
   capingCone.castShadow = true;
   capingGroup.add(capingCone);
@@ -486,56 +936,84 @@ function createHumanWorkerRig() {
   chefHat.visible = false;
   head.add(chefHat);
 
-  // Legs
-  const leftLeg = new THREE.Group();
-  leftLeg.position.set(-0.11, 0.02, 0);
-  hips.add(leftLeg);
-  const llMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.38, 6, 10), pantsMat);
-  llMesh.position.y = -0.28;
-  leftLeg.add(llMesh);
-  const lShoe = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.09, 0.22), shoeMat);
-  lShoe.position.set(0, -0.55, 0.05);
-  leftLeg.add(lShoe);
+  // Legs + Beveled Sneakers
+  const buildLeg = (sideSign) => {
+    const leg = new THREE.Group();
+    leg.position.set(sideSign * 0.11, 0.02, 0);
+    hips.add(leg);
+    const lMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.38, 8, 12), pantsMat);
+    lMesh.position.y = -0.28;
+    lMesh.castShadow = true;
+    leg.add(lMesh);
+    const shoe = new THREE.Mesh(createBevelBoxGeo(0.135, 0.09, 0.23, 0.03), shoeMat);
+    shoe.position.set(0, -0.54, 0.045);
+    shoe.castShadow = true;
+    leg.add(shoe);
+    const sole = new THREE.Mesh(createBevelBoxGeo(0.142, 0.028, 0.24, 0.01), shoeSoleMat);
+    sole.position.set(0, -0.585, 0.045);
+    leg.add(sole);
+    return leg;
+  };
+  const leftLeg = buildLeg(-1);
+  const rightLeg = buildLeg(1);
 
-  const rightLeg = new THREE.Group();
-  rightLeg.position.set(0.11, 0.02, 0);
-  hips.add(rightLeg);
-  const rlMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.38, 6, 10), pantsMat);
-  rlMesh.position.y = -0.28;
-  rightLeg.add(rlMesh);
-  const rShoe = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.09, 0.22), shoeMat);
-  rShoe.position.set(0, -0.55, 0.05);
-  rightLeg.add(rShoe);
+  // Articulated 2-Segment Arms (Shoulder -> Upper Arm -> Elbow Joint -> Forearm -> Cuff -> Hand + Thumb)
+  const buildArticulatedArm = (sideSign) => {
+    const shoulder = new THREE.Group();
+    shoulder.position.set(sideSign * 0.275, 0.47, 0);
+    chest.add(shoulder);
 
-  // Tactile Spherical Hands & Arms (exact ref_2.jpg silhouette!)
-  const leftArm = new THREE.Group();
-  leftArm.position.set(-0.28, 0.46, 0);
-  hips.add(leftArm);
-  const laMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.32, 6, 10), hoodieMat);
-  laMesh.position.y = -0.19;
-  laMesh.castShadow = true;
-  leftArm.add(laMesh);
-  const lHand = new THREE.Mesh(new THREE.SphereGeometry(0.105, 16, 14), skinMat);
-  lHand.position.y = -0.4;
-  lHand.castShadow = true;
-  leftArm.add(lHand);
+    const shoulderCap = new THREE.Mesh(new THREE.SphereGeometry(0.082, 12, 10), hoodieMat);
+    shoulder.add(shoulderCap);
 
-  const rightArm = new THREE.Group();
-  rightArm.position.set(0.28, 0.46, 0);
-  hips.add(rightArm);
-  const raMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.32, 6, 10), hoodieMat);
-  raMesh.position.y = -0.19;
-  raMesh.castShadow = true;
-  rightArm.add(raMesh);
-  const rHand = new THREE.Mesh(new THREE.SphereGeometry(0.105, 16, 14), skinMat);
-  rHand.position.y = -0.4;
-  rHand.castShadow = true;
-  rightArm.add(rHand);
+    const upperArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.16, 8, 12), hoodieMat);
+    upperArm.position.y = -0.11;
+    upperArm.castShadow = true;
+    shoulder.add(upperArm);
 
-  // Switchable Bamboo Scoop / Blowtorch Group
+    const forearm = new THREE.Group();
+    forearm.position.set(0, -0.21, 0);
+    shoulder.add(forearm);
+
+    const elbowCap = new THREE.Mesh(new THREE.SphereGeometry(0.066, 10, 10), hoodieMat);
+    forearm.add(elbowCap);
+
+    const lowerArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.15, 8, 12), hoodieMat);
+    lowerArm.position.y = -0.10;
+    lowerArm.castShadow = true;
+    forearm.add(lowerArm);
+
+    const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.016, 8, 16), hoodieDarkMat);
+    cuff.rotation.x = Math.PI / 2;
+    cuff.position.y = -0.185;
+    forearm.add(cuff);
+
+    const hand = new THREE.Group();
+    hand.position.y = -0.235;
+    forearm.add(hand);
+
+    const palm = new THREE.Mesh(new THREE.SphereGeometry(0.094, 16, 14), skinMat);
+    palm.castShadow = true;
+    hand.add(palm);
+
+    const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.025, 0.042, 6, 8), skinMat);
+    thumb.position.set(-sideSign * 0.068, 0.01, 0.042);
+    thumb.rotation.set(0.35, 0, sideSign * 0.65);
+    hand.add(thumb);
+
+    return { arm: shoulder, forearm, hand };
+  };
+  const leftArmRig = buildArticulatedArm(-1);
+  const rightArmRig = buildArticulatedArm(1);
+  const leftArm = leftArmRig.arm;
+  const rightArm = rightArmRig.arm;
+  const leftForearm = leftArmRig.forearm;
+  const rightForearm = rightArmRig.forearm;
+
+  // Switchable Bamboo Scoop / Blowtorch Group mounted at right hand
   const toolGroup = new THREE.Group();
-  toolGroup.position.set(0, -0.4, 0.06);
-  rightArm.add(toolGroup);
+  toolGroup.position.set(0, -0.23, 0.06);
+  rightForearm.add(toolGroup);
   const stick = new THREE.Mesh(
     new THREE.CylinderGeometry(0.024, 0.024, 0.9, 8),
     new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.55 })
@@ -565,11 +1043,27 @@ function createHumanWorkerRig() {
   return {
     root,
     hips,
+    chest,
     head,
     leftArm,
     rightArm,
+    leftForearm,
+    rightForearm,
+    leftHand: leftArmRig.hand,
+    rightHand: rightArmRig.hand,
     leftLeg,
     rightLeg,
+    leftEye: leftEyeUnit.eyeGrp,
+    rightEye: rightEyeUnit.eyeGrp,
+    leftEyelid: leftEyeUnit.eyelid,
+    rightEyelid: rightEyeUnit.eyelid,
+    leftBrow,
+    rightBrow,
+    mouth,
+    mouthInner,
+    mouthTongue,
+    mouthSmileBar,
+    contactShadow,
     toolGroup,
     basketRim,
     flameTip,
@@ -1446,9 +1940,11 @@ export class Maou3DStage {
     this.scene.add(rim);
     this.rimLight = rim;
 
+    this.pbrSets = createStudioPbrLibrary();
+    this.contactShadowTex = createContactShadowTexture();
     this.brickTex = createBrickTexture();
     this.tileTex = createTileTexture();
-    this.woodTex = createWoodTexture();
+    this.woodTex = this.pbrSets.wood.map;
     this.soilTex = createSoilTexture();
     this.meshFenceTex = createWireMeshTexture();
     this.stingrayTex = createStingraySpotTexture();
@@ -1458,7 +1954,7 @@ export class Maou3DStage {
     this.blueprintTex = createBlueprintGridTexture();
     this.hazardTex = createWarningStripeTexture();
 
-    this.worker = createHumanWorkerRig();
+    this.worker = createHumanWorkerRig(this.contactShadowTex);
     this.worker.root.position.set(0.0, 0.0, -0.92);
     this.scene.add(this.worker.root);
 
@@ -1471,6 +1967,11 @@ export class Maou3DStage {
     this.customFlows = [];
     this.customParticles = [];
     this.customVectors = [];
+    this.contactShadows = [];
+    this.lastRenderTimeSec = null;
+    this.camTransitionFromPos = null;
+    this.camTransitionFromLook = null;
+    this.camTransitionStartSec = 0;
 
     this.glbCache = new Map();
     this.glbPendingPromises = new Map();
@@ -1510,6 +2011,67 @@ export class Maou3DStage {
 
   get domElement() {
     return this.renderer.domElement;
+  }
+
+  inferPbrMaterialType(o = {}) {
+    const explicit = String(o.materialType || "").trim().toLowerCase();
+    if (["wood", "metal", "ice", "stone", "plastic"].includes(explicit)) return explicit;
+    if (/crystal|frost|es/.test(explicit)) return "ice";
+    if (/concrete|rock|batu|beton/.test(explicit)) return "stone";
+    if (/kayu/.test(explicit)) return "wood";
+    if (/steel|copper|gold|iron|logam/.test(explicit)) return "metal";
+
+    const kind = String(o.kind || "").toLowerCase();
+    if (o.glass || kind === "beaker" || kind === "glass_tank") return "ice";
+    if (o.metallic || ["pot_pan", "gear", "turbine_gen", "miner_rig", "thermal_plates", "aircraft_jet", "coil"].includes(kind)) {
+      return "metal";
+    }
+    if (["volcano", "rebar_pit"].includes(kind)) return "stone";
+    return "plastic";
+  }
+
+  createPbrMaterial(materialType = "plastic", colorHex = "#ffffff", opts = {}) {
+    const key = ["wood", "metal", "ice", "stone", "plastic"].includes(materialType) ? materialType : "plastic";
+    const set = this.pbrSets?.[key] || this.pbrSets?.plastic;
+    const col = colorHex instanceof THREE.Color ? colorHex : new THREE.Color(colorHex || "#ffffff");
+
+    if (opts.glass || key === "ice") {
+      return new THREE.MeshPhysicalMaterial({
+        color: col,
+        map: opts.useAlbedoMap === false ? null : set?.map || null,
+        bumpMap: set?.bumpMap || null,
+        bumpScale: opts.bumpScale ?? set?.bumpScale ?? 0.035,
+        roughnessMap: set?.roughnessMap || null,
+        roughness: opts.roughness ?? set?.roughness ?? 0.14,
+        metalness: opts.metalness ?? 0.06,
+        transparent: opts.transparent ?? true,
+        opacity: opts.opacity ?? 0.78,
+        clearcoat: 0.65,
+        clearcoatRoughness: 0.14
+      });
+    }
+
+    return new THREE.MeshStandardMaterial({
+      color: col,
+      map: opts.useAlbedoMap === false ? null : set?.map || null,
+      bumpMap: set?.bumpMap || null,
+      bumpScale: opts.bumpScale ?? set?.bumpScale ?? 0.025,
+      roughnessMap: set?.roughnessMap || null,
+      roughness: opts.roughness ?? set?.roughness ?? 0.44,
+      metalness: opts.metalness ?? set?.metalness ?? 0.12,
+      emissive: opts.emissive || new THREE.Color(0x000000),
+      emissiveIntensity: opts.emissiveIntensity ?? 1.0,
+      side: opts.side ?? THREE.FrontSide
+    });
+  }
+
+  attachContactShadow(parentGroup, x = 0, z = 0, radiusX = 0.55, radiusZ = 0.48, yFloor = 0.014, opacity = 0.46) {
+    if (!parentGroup) return null;
+    const shadow = createContactShadowMesh(this.contactShadowTex, radiusX, radiusZ, opacity);
+    shadow.position.set(x, yFloor, z);
+    parentGroup.add(shadow);
+    this.contactShadows.push(shadow);
+    return shadow;
   }
 
   /**
@@ -1866,6 +2428,7 @@ export class Maou3DStage {
     this.customFlows = [];
     this.customParticles = [];
     this.customVectors = [];
+    this.contactShadows = [];
   }
 
   // Unified MaouEdu Sovereign Diorama Environments (Surface aligned cleanly at Y = 0.0!)
@@ -1891,7 +2454,7 @@ export class Maou3DStage {
       });
 
       // Subterranean Concrete Bunker Box Cutaway (y = -1.52..-0.12, front open)
-      const bunkerMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.72 });
+      const bunkerMat = this.createPbrMaterial("stone", 0x94a3b8, { roughness: 0.78 });
       const bunkerBack = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.38, 0.16), bunkerMat);
       bunkerBack.position.set(0, -0.82, -1.25);
       this.dioramaGroup.add(bunkerBack);
@@ -1990,7 +2553,7 @@ export class Maou3DStage {
       // Airport Tarmac Runway + Hills + Hangar (@dekodaid SR-71!)
       const runway = new THREE.Mesh(
         new THREE.BoxGeometry(9.5, 0.3, 4.6),
-        new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.82 })
+        this.createPbrMaterial("stone", 0x334155, { roughness: 0.84 })
       );
       runway.position.set(0, -0.15, 0.2);
       runway.receiveShadow = true;
@@ -2058,7 +2621,7 @@ export class Maou3DStage {
 
       const counter = new THREE.Mesh(
         new THREE.BoxGeometry(7.6, 0.7, 4.2),
-        new THREE.MeshStandardMaterial({ map: this.woodTex, roughness: 0.48 })
+        this.createPbrMaterial("wood", 0xffffff, { roughness: 0.52 })
       );
       counter.position.set(0, -0.35, 0.15);
       counter.receiveShadow = true;
@@ -2224,7 +2787,7 @@ export class Maou3DStage {
 
       const desk = new THREE.Mesh(
         new THREE.BoxGeometry(7.8, 0.72, 4.4),
-        new THREE.MeshStandardMaterial({ map: this.woodTex, roughness: 0.48 })
+        this.createPbrMaterial("wood", 0xffffff, { roughness: 0.52 })
       );
       desk.position.set(0, -0.37, 0.15);
       desk.receiveShadow = true;
@@ -2378,14 +2941,19 @@ export class Maou3DStage {
       this.buildGeminiCustomObjects(extraGlbs, worldKey);
     }
 
-    // B. CURATED ES KRIM KITCHEN DIORAMA
+    // B. CURATED ES KRIM KITCHEN DIORAMA (Sculpted LatheGeometry + 512px PBR + Contact Shadow)
     if (hero === "ice_cream") {
       const station = new THREE.Group();
       this.dioramaGroup.add(station);
+      this.attachContactShadow(station, 0, 0, 1.05, 1.0, 0.042, 0.46);
 
+      const bucketGeo = createLatheGeo([
+        [0.01, -0.31], [0.76, -0.31], [0.80, -0.25], [0.92, 0.25],
+        [0.98, 0.29], [0.98, 0.33], [0.90, 0.33], [0.88, 0.27]
+      ], 32);
       const bucket = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.95, 0.78, 0.62, 24),
-        new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.3 })
+        bucketGeo,
+        this.createPbrMaterial("plastic", 0x0ea5e9, { roughness: 0.32, side: THREE.DoubleSide })
       );
       bucket.position.y = 0.31;
       bucket.castShadow = true;
@@ -2393,10 +2961,10 @@ export class Maou3DStage {
       this.dioramaParts.iceBucket = bucket;
 
       const iceGroup = new THREE.Group();
-      const iceMat = new THREE.MeshPhysicalMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.88, roughness: 0.1 });
+      const iceMat = this.createPbrMaterial("ice", 0xe0f2fe, { opacity: 0.88, roughness: 0.12 });
       for (let i = 0; i < 14; i++) {
         const ang = (i / 14) * Math.PI * 2;
-        const cube = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 0.16), iceMat);
+        const cube = new THREE.Mesh(createBevelBoxGeo(0.16, 0.16, 0.16, 0.025), iceMat);
         cube.position.set(Math.cos(ang) * 0.74, 0.6, Math.sin(ang) * 0.74);
         cube.rotation.set(i * 0.4, i * 0.7, 0.3);
         iceGroup.add(cube);
@@ -2404,25 +2972,26 @@ export class Maou3DStage {
       station.add(iceGroup);
       this.dioramaParts.iceGroup = iceGroup;
 
+      const bowlGeo = createLatheGeo([
+        [0.01, -0.28], [0.42, -0.28], [0.54, -0.14], [0.64, 0.14],
+        [0.69, 0.28], [0.64, 0.29], [0.59, 0.18]
+      ], 32);
       const bowl = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.66, 0.46, 0.56, 24),
-        new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.78, roughness: 0.22 })
+        bowlGeo,
+        this.createPbrMaterial("metal", 0xe2e8f0, { metalness: 0.82, roughness: 0.22, side: THREE.DoubleSide })
       );
       bowl.position.y = 0.38;
       bowl.castShadow = true;
       station.add(bowl);
 
-      const mixMat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(visual.accentColor || "#f9a8d4"),
-        roughness: 0.24
-      });
-      const mixSurface = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.6, 0.1, 22), mixMat);
+      const mixMat = this.createPbrMaterial("plastic", visual.accentColor || "#f9a8d4", { roughness: 0.24 });
+      const mixSurface = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.6, 0.1, 24), mixMat);
       mixSurface.position.y = 0.64;
       station.add(mixSurface);
       this.dioramaParts.mixMat = mixMat;
 
       const hardIceGroup = new THREE.Group();
-      const spikeMat = new THREE.MeshPhysicalMaterial({ color: 0x7dd3fc, roughness: 0.12, transparent: true, opacity: 0.92 });
+      const spikeMat = this.createPbrMaterial("ice", 0x7dd3fc, { roughness: 0.12, opacity: 0.92 });
       for (let s = 0; s < 9; s++) {
         const spike = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.46, 5), spikeMat);
         const ang = (s / 9) * Math.PI * 2;
@@ -2498,19 +3067,20 @@ export class Maou3DStage {
       motorGroup.position.set(0, 0.72, 0.1);
       this.dioramaGroup.add(motorGroup);
       this.dioramaParts.motorGroup = motorGroup;
+      this.attachContactShadow(this.dioramaGroup, 0, 0.1, 0.78, 0.56, 0.044, 0.48);
 
       // Wooden Cradle Mount resting flush on oak workbench
       const stand = new THREE.Mesh(
         createRoundedBoxGeometry(0.96, 0.24, 0.58, 0.04),
-        new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.72 })
+        this.createPbrMaterial("wood", 0x9a5b2c, { roughness: 0.65 })
       );
       stand.position.set(0, -0.6, 0);
       stand.castShadow = true;
       motorGroup.add(stand);
 
       // Multi-lamination Gray Steel Outer Stator Barrel (ref_2.jpg!)
-      const steelMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.65, roughness: 0.34, side: THREE.DoubleSide });
-      const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.7, roughness: 0.32 });
+      const steelMat = this.createPbrMaterial("metal", 0x768599, { metalness: 0.72, roughness: 0.32, side: THREE.DoubleSide });
+      const darkSteelMat = this.createPbrMaterial("metal", 0x475569, { metalness: 0.76, roughness: 0.30 });
       for (let slice = -2; slice <= 2; slice++) {
         const ring = new THREE.Mesh(new THREE.TorusGeometry(0.58, 0.11, 10, 32), slice % 2 === 0 ? steelMat : darkSteelMat);
         ring.position.z = slice * 0.085;
@@ -2967,18 +3537,18 @@ export class Maou3DStage {
   buildGeminiCustomObjects(objects = [], worldKey = "") {
     objects.slice(0, 12).forEach((o, idx) => {
       const baseColor = new THREE.Color(o.color || "#38bdf8");
+      const pbrType = this.inferPbrMaterialType(o);
       const mat = o.glass
-        ? new THREE.MeshPhysicalMaterial({ color: baseColor, transparent: true, opacity: 0.38, roughness: 0.1 })
-        : new THREE.MeshStandardMaterial({
-            color: baseColor,
+        ? this.createPbrMaterial("ice", baseColor, { glass: true, transparent: true, opacity: 0.38, roughness: 0.1 })
+        : this.createPbrMaterial(pbrType, baseColor, {
             emissive: o.glow ? baseColor.clone().multiplyScalar(0.45) : new THREE.Color(0x000000),
-            metalness: o.metallic ? 0.65 : 0.18,
-            roughness: o.metallic ? 0.26 : 0.42
+            metalness: o.metallic ? 0.72 : undefined,
+            roughness: o.metallic ? 0.26 : undefined
           });
 
       if (o.kind === "glb_model" || o.modelUrl) {
         const cleanUrl = String(o.modelUrl || "").trim();
-        const targetScale = Math.max(0.15, Math.min(4.5, Number(o.scale) || 1.15));
+        const targetScale = Math.max(0.15, Math.min(4.5, Number(o.scale ?? o.targetSize) || 1.15));
         const wrapper = new THREE.Group();
         const template = cleanUrl ? this.glbCache.get(cleanUrl) : null;
 
@@ -3033,8 +3603,21 @@ export class Maou3DStage {
         }
         this.dioramaGroup.add(wrapper);
 
+        const glbFloorY = baseY < -0.3 ? -1.41 : 0.044;
+        const glbShadow = this.attachContactShadow(
+          this.dioramaGroup,
+          baseX,
+          baseZ,
+          Math.max(0.32, halfW * 1.18),
+          Math.max(0.28, halfD * 1.12),
+          glbFloorY,
+          0.48
+        );
+
         this.customNodes.push({
           mesh: wrapper,
+          contactShadow: glbShadow,
+          floorY: glbFloorY,
           baseMat: mat,
           baseColor: baseColor.clone(),
           baseX,
@@ -3112,6 +3695,32 @@ export class Maou3DStage {
         );
       } else if (o.kind === "callout_pin") {
         mesh = createCalloutPinMesh(o.h || 0.8, o.label || "500°C", o.color || "#f59e0b");
+      } else if (o.kind === "lathe") {
+        const lathePts =
+          Array.isArray(o.points) && o.points.length >= 3
+            ? o.points
+            : [
+                [0.01, -0.35],
+                [0.32, -0.35],
+                [0.38, -0.15],
+                [0.28, 0.15],
+                [0.36, 0.35],
+                [0.01, 0.35]
+              ];
+        mat.side = THREE.DoubleSide;
+        mesh = new THREE.Mesh(createLatheGeo(lathePts, 30), mat);
+      } else if (o.kind === "extrude_poly") {
+        const polyPts =
+          Array.isArray(o.points) && o.points.length >= 3
+            ? o.points
+            : [
+                [-0.35, -0.25],
+                [0.35, -0.25],
+                [0.42, 0.15],
+                [0, 0.36],
+                [-0.42, 0.15]
+              ];
+        mesh = new THREE.Mesh(createExtrudedPolygonGeo(polyPts, o.depth || o.d || 0.18), mat);
       } else if (o.kind === "glass_tank") {
         const g = new THREE.Group();
         const w = o.w || 1.5;
@@ -3119,7 +3728,7 @@ export class Maou3DStage {
         const d = o.d || 0.85;
         const glass = new THREE.Mesh(
           new THREE.BoxGeometry(w, h, d),
-          new THREE.MeshPhysicalMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.28, roughness: 0.08 })
+          this.createPbrMaterial("ice", 0xe0f2fe, { glass: true, transparent: true, opacity: 0.28, roughness: 0.08 })
         );
         g.add(glass);
         g.add(new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(w, h, d)), new THREE.LineBasicMaterial({ color: 0xf8fafc })));
@@ -3135,25 +3744,29 @@ export class Maou3DStage {
         const g = new THREE.Group();
         const r = o.radius || 0.45;
         const h = o.h || 1.0;
+        const shellGeo = createLatheGeo([
+          [0.01, -h / 2], [r * 0.9, -h / 2], [r, -h * 0.44], [r, h * 0.44],
+          [r * 0.88, h / 2], [r * 0.36, h / 2], [r * 0.36, h / 2 + 0.1], [0.01, h / 2 + 0.1]
+        ], 28);
         const shell = new THREE.Mesh(
-          new THREE.CylinderGeometry(r, r, h, 24),
-          new THREE.MeshPhysicalMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.36, roughness: 0.12 })
+          shellGeo,
+          this.createPbrMaterial("ice", 0xe2e8f0, { glass: true, transparent: true, opacity: 0.36, roughness: 0.12 })
         );
         g.add(shell);
         const cap = new THREE.Mesh(
-          new THREE.CylinderGeometry(r * 0.35, r * 0.35, 0.12, 16),
-          new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.8, roughness: 0.25 })
+          new THREE.CylinderGeometry(r * 0.35, r * 0.35, 0.12, 18),
+          this.createPbrMaterial("metal", 0x94a3b8, { metalness: 0.82, roughness: 0.24 })
         );
         cap.position.y = h / 2 + 0.06;
         g.add(cap);
         const core = new THREE.Mesh(
-          new THREE.CylinderGeometry(r * 0.84, r * 0.84, h * 0.8, 20),
-          new THREE.MeshStandardMaterial({ color: new THREE.Color(o.chargeColor || "#38bdf8"), roughness: 0.25 })
+          new THREE.CylinderGeometry(r * 0.82, r * 0.82, h * 0.78, 22),
+          this.createPbrMaterial("plastic", o.chargeColor || "#38bdf8", { roughness: 0.25 })
         );
         g.add(core);
         if (o.hasSeparator) {
           const sep = new THREE.Mesh(
-            new THREE.BoxGeometry(0.06, h * 0.86, r * 1.68),
+            createBevelBoxGeo(0.06, h * 0.84, r * 1.64, 0.015),
             new THREE.MeshStandardMaterial({ color: 0xfde047, emissive: 0x854d0e })
           );
           g.add(sep);
@@ -3163,20 +3776,24 @@ export class Maou3DStage {
         const g = new THREE.Group();
         const r = o.radius || 1.1;
         const h = o.h || 1.25;
+        const volcanoGeo = createLatheGeo([
+          [0.01, -h / 2], [r, -h / 2], [r * 0.78, -h * 0.18], [r * 0.46, h * 0.2],
+          [r * 0.28, h * 0.48], [r * 0.18, h * 0.48], [r * 0.13, h * 0.36], [0.01, h * 0.36]
+        ], 28);
         const mtn = new THREE.Mesh(
-          new THREE.ConeGeometry(r, h, 14),
-          new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.88 })
+          volcanoGeo,
+          this.createPbrMaterial("stone", 0x78350f, { roughness: 0.88, side: THREE.DoubleSide })
         );
         mtn.castShadow = true;
         g.add(mtn);
         const crater = new THREE.Mesh(
-          new THREE.CylinderGeometry(r * 0.24, r * 0.16, 0.14, 14),
+          new THREE.CylinderGeometry(r * 0.22, r * 0.16, 0.12, 16),
           new THREE.MeshStandardMaterial({
             color: 0xf97316,
             emissive: o.magmaGlow ? new THREE.Color(0xdc2626) : new THREE.Color(0x000000)
           })
         );
-        crater.position.y = h / 2 - 0.06;
+        crater.position.y = h / 2 - 0.09;
         g.add(crater);
         mesh = g;
       } else if (o.kind === "ac_unit") {
@@ -3186,7 +3803,7 @@ export class Maou3DStage {
         const d = o.d || 0.45;
         const body = new THREE.Mesh(
           createRoundedBoxGeometry(w, h, d, 0.06),
-          new THREE.MeshStandardMaterial({ color: baseColor, roughness: 0.35 })
+          this.createPbrMaterial("plastic", baseColor, { roughness: 0.34 })
         );
         body.castShadow = true;
         g.add(body);
@@ -3205,25 +3822,31 @@ export class Maou3DStage {
         const g = new THREE.Group();
         const r = o.radius || 0.32;
         const h = o.h || 0.48;
-        const cup = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.82, h, 20), mat);
+        const cupGeo = createLatheGeo([
+          [0.01, -h / 2], [r * 0.78, -h / 2], [r * 0.86, -h * 0.38], [r * 0.96, h * 0.36],
+          [r * 1.04, h * 0.48], [r * 0.95, h * 0.5], [r * 0.88, h * 0.4], [r * 0.82, -h * 0.35]
+        ], 30);
+        const cupMat = this.createPbrMaterial("plastic", baseColor, { roughness: 0.24, side: THREE.DoubleSide });
+        const cup = new THREE.Mesh(cupGeo, cupMat);
         cup.castShadow = true;
         g.add(cup);
-        const handle = new THREE.Mesh(new THREE.TorusGeometry(h * 0.28, 0.04, 8, 16), mat);
-        handle.position.x = r;
+        const handle = new THREE.Mesh(new THREE.TorusGeometry(h * 0.26, 0.038, 10, 20, Math.PI * 1.15), cupMat);
+        handle.rotation.z = -Math.PI * 0.57;
+        handle.position.x = r * 0.92;
         g.add(handle);
         const drink = new THREE.Mesh(
-          new THREE.CylinderGeometry(r * 0.9, r * 0.9, 0.06, 18),
-          new THREE.MeshStandardMaterial({ color: new THREE.Color(o.liquidColor || "#78350f"), roughness: 0.2 })
+          new THREE.CylinderGeometry(r * 0.9, r * 0.9, 0.06, 20),
+          new THREE.MeshStandardMaterial({ color: new THREE.Color(o.liquidColor || "#78350f"), roughness: 0.18 })
         );
-        drink.position.y = h * 0.38;
+        drink.position.y = h * 0.36;
         g.add(drink);
         if (o.foam) {
           const foam = new THREE.Mesh(
-            new THREE.SphereGeometry(r * 0.85, 14, 10),
+            new THREE.SphereGeometry(r * 0.85, 16, 12),
             new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.5 })
           );
           foam.scale.set(1, 0.32, 1);
-          foam.position.y = h * 0.44;
+          foam.position.y = h * 0.43;
           g.add(foam);
         }
         mesh = g;
@@ -3231,17 +3854,25 @@ export class Maou3DStage {
         const g = new THREE.Group();
         const r = o.radius || 0.46;
         const h = o.h || 0.5;
-        const pot = new THREE.Mesh(
-          new THREE.CylinderGeometry(r, r, h, 22),
-          new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.72, roughness: 0.26 })
-        );
+        const potGeo = createLatheGeo([
+          [0.01, -h / 2], [r * 0.88, -h / 2], [r, -h * 0.38], [r, h * 0.42],
+          [r * 1.08, h * 0.48], [r * 0.95, h * 0.5], [r * 0.92, h * 0.4], [r * 0.9, -h * 0.42]
+        ], 32);
+        const potMat = this.createPbrMaterial("metal", 0x94a3b8, { metalness: 0.78, roughness: 0.26, side: THREE.DoubleSide });
+        const pot = new THREE.Mesh(potGeo, potMat);
         pot.castShadow = true;
         g.add(pot);
+        [-1, 1].forEach((sSign) => {
+          const ear = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.025, 8, 14, Math.PI), potMat);
+          ear.rotation.z = sSign > 0 ? -Math.PI / 2 : Math.PI / 2;
+          ear.position.set(sSign * (r + 0.02), h * 0.25, 0);
+          g.add(ear);
+        });
         const soup = new THREE.Mesh(
           new THREE.CylinderGeometry(r * 0.9, r * 0.9, 0.06, 20),
-          new THREE.MeshStandardMaterial({ color: new THREE.Color(o.liquidColor || "#f59e0b"), roughness: 0.25 })
+          new THREE.MeshStandardMaterial({ color: new THREE.Color(o.liquidColor || "#f59e0b"), roughness: 0.22 })
         );
-        soup.position.y = h * 0.36;
+        soup.position.y = h * 0.34;
         g.add(soup);
         if (o.burnerOn) {
           const flame = new THREE.Mesh(
@@ -3257,14 +3888,18 @@ export class Maou3DStage {
         const g = new THREE.Group();
         const r = o.radius || 0.32;
         const h = o.h || 0.68;
+        const beakerGeo = createLatheGeo([
+          [0.01, -h / 2], [r * 0.92, -h / 2], [r, -h * 0.44], [r, h * 0.42],
+          [r * 1.12, h * 0.5], [r * 1.04, h * 0.52], [r * 0.94, h * 0.42]
+        ], 28);
         const glass = new THREE.Mesh(
-          new THREE.CylinderGeometry(r, r, h, 20),
-          new THREE.MeshPhysicalMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.34, roughness: 0.08 })
+          beakerGeo,
+          this.createPbrMaterial("ice", 0xe0f2fe, { glass: true, transparent: true, opacity: 0.34, roughness: 0.08, side: THREE.DoubleSide })
         );
         g.add(glass);
         const liq = new THREE.Mesh(
-          new THREE.CylinderGeometry(r * 0.88, r * 0.88, h * 0.62, 18),
-          new THREE.MeshPhysicalMaterial({ color: new THREE.Color(o.liquidColor || "#38bdf8"), transparent: true, opacity: 0.72 })
+          new THREE.CylinderGeometry(r * 0.88, r * 0.88, h * 0.62, 20),
+          new THREE.MeshPhysicalMaterial({ color: new THREE.Color(o.liquidColor || "#38bdf8"), transparent: true, opacity: 0.72, roughness: 0.1 })
         );
         liq.position.y = -h * 0.14;
         g.add(liq);
@@ -3280,7 +3915,7 @@ export class Maou3DStage {
         g.add(panel);
         const stand = new THREE.Mesh(
           new THREE.CylinderGeometry(0.06, 0.1, 0.45, 10),
-          new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.6 })
+          this.createPbrMaterial("metal", 0x64748b, { metalness: 0.65 })
         );
         stand.position.y = -0.22;
         g.add(stand);
@@ -3302,14 +3937,14 @@ export class Maou3DStage {
       } else if (o.kind === "miner_rig") {
         mesh = createMinerRigMesh(o.w || 0.88, o.h || 0.68, o.d || 0.58, o.color || "#475569", Boolean(o.immersed));
       } else if (o.kind === "cylinder") {
-        mesh = new THREE.Mesh(new THREE.CylinderGeometry(o.rTop || 0.35, o.rBottom || 0.4, o.h || 0.7, 22, 1, Boolean(o.openTop)), mat);
+        mesh = new THREE.Mesh(new THREE.CylinderGeometry(o.rTop || 0.35, o.rBottom || 0.4, o.h || 0.7, 24, 1, Boolean(o.openTop)), mat);
         if (o.openTop) mat.side = THREE.DoubleSide;
       } else if (o.kind === "sphere") {
-        mesh = new THREE.Mesh(new THREE.SphereGeometry(o.radius || 0.35, 18, 16), mat);
+        mesh = new THREE.Mesh(new THREE.SphereGeometry(o.radius || 0.35, 22, 18), mat);
       } else if (o.kind === "cone") {
-        mesh = new THREE.Mesh(new THREE.ConeGeometry(o.radius || 0.6, o.h || 1.0, 20), mat);
+        mesh = new THREE.Mesh(new THREE.ConeGeometry(o.radius || 0.6, o.h || 1.0, 22), mat);
       } else if (o.kind === "torus") {
-        mesh = new THREE.Mesh(new THREE.TorusGeometry(o.radius || 0.45, o.tube || 0.09, 12, 26), mat);
+        mesh = new THREE.Mesh(new THREE.TorusGeometry(o.radius || 0.45, o.tube || 0.09, 14, 28), mat);
       } else if (o.kind === "coil") {
         mesh = buildHelixCoilMesh(o.radius || 0.32, o.h || 0.65, o.turns || 5, o.tube || 0.04, o.color, o.glow);
       } else if (o.kind === "gear") {
@@ -3323,7 +3958,10 @@ export class Maou3DStage {
         mesh = new THREE.Mesh(createRoundedBoxGeometry(o.w || 0.9, o.h || 0.7, o.d || 0.7, 0.07), mat);
       }
 
-      mesh.position.set(o.x || 0, o.y ?? 0.45, o.z || 0);
+      const objX = o.x || 0;
+      const objY = o.y ?? 0.45;
+      const objZ = o.z || 0;
+      mesh.position.set(objX, objY, objZ);
       mesh.rotation.set(o.rx || 0, o.ry || 0, o.rz || 0);
       mesh.castShadow = !o.glass && o.kind !== "spotlight_cone";
       mesh.receiveShadow = true;
@@ -3335,13 +3973,34 @@ export class Maou3DStage {
       const hw = o.w ? o.w / 2 : (o.radius || 0.35);
       const hh = o.h ? o.h / 2 : (o.radius || 0.35);
       const hd = o.d ? o.d / 2 : (o.radius || 0.35);
+      const wantsContactShadow =
+        o.kind !== "spotlight_cone" &&
+        o.kind !== "sound_rings" &&
+        o.kind !== "callout_pin" &&
+        o.kind !== "particles";
+      const objFloorY = objY < -0.3 ? -1.41 : 0.044;
+      const contactShadow = wantsContactShadow
+        ? this.attachContactShadow(
+            this.dioramaGroup,
+            objX,
+            objZ,
+            Math.max(0.28, hw * 1.24),
+            Math.max(0.26, hd * 1.18),
+            objFloorY,
+            0.44
+          )
+        : null;
+
       this.customNodes.push({
         mesh,
+        contactShadow,
+        floorY: objFloorY,
         baseMat: mat,
+        pbrType,
         baseColor: baseColor.clone(),
-        baseX: o.x || 0,
-        baseY: o.y ?? 0.45,
-        baseZ: o.z || 0,
+        baseX: objX,
+        baseY: objY,
+        baseZ: objZ,
         halfW: hw,
         halfH: hh,
         halfD: hd,
@@ -3441,9 +4100,9 @@ export class Maou3DStage {
   }
 
   // ============================================================================
-  // 6. PER-FRAME 60 FPS TIMELINE + CAMERA CUTS + WORKER ACTION
+  // 6. PER-FRAME 60 FPS TIMELINE + ORGANIC CAMERA + EXPRESSIVE WORKER & PBR
   // ============================================================================
-  renderFrame(sceneData, topicText, tSec, sceneElapsedSec = 1.0) {
+  renderFrame(sceneData, topicText, tSec, sceneElapsedSec = 1.0, voiceEnergy = 0) {
     const visual = sceneData?.visual || {};
     const phase = sceneData?.phase || "HOOK";
     const sceneNum = sceneData?.sceneNumber || 1;
@@ -3456,15 +4115,24 @@ export class Maou3DStage {
 
     this.buildDiorama(worldKey, sceneData, topicText);
 
-    // 1. AUTO-FRAMED 9:16 SHOWCASE CAMERA (UNOBSTRUCTED UPPER-MIDDLE STAGE!)
+    // 1. AUTO-FRAMED 9:16 SHOWCASE CAMERA WITH ORGANIC MICRO-SWAY & CUBIC CURVES
     const u3d = this.engineUpgrades || {};
     const camDyn = Math.max(0.8, Math.min(2.2, Number(u3d.cameraDynamicLevel) || 1.0));
     const motionMul = Math.max(0.8, Math.min(2.2, Number(u3d.motionIntensity) || 1.0));
     const workerEnergy = Math.max(0.8, Math.min(2.0, Number(u3d.workerIdleEnergy) || 1.0));
     const shot = visual.stage3d?.cameraShot || "closeup_hands";
     const envType = visual.stage3d?.environment || "wood_desk";
-    const shakeX = phase === "TAPI" && sceneElapsedSec < 0.7 ? Math.sin(tSec * 52) * 0.075 * camDyn * (1 - sceneElapsedSec / 0.7) : 0;
-    const shakeY = phase === "TAPI" && sceneElapsedSec < 0.7 ? Math.cos(tSec * 44) * 0.05 * camDyn * (1 - sceneElapsedSec / 0.7) : 0;
+    const shakeDecay = phase === "TAPI" && sceneElapsedSec < 0.7 ? Math.pow(1 - sceneElapsedSec / 0.7, 1.5) : 0;
+    const shakeX = shakeDecay > 0 ? Math.sin(tSec * 52) * 0.075 * camDyn * shakeDecay : 0;
+    const shakeY = shakeDecay > 0 ? Math.cos(tSec * 44) * 0.05 * camDyn * shakeDecay : 0;
+
+    // Multi-frequency organic handheld cinema breathing sway
+    const organicAz =
+      (Math.sin(tSec * 0.67) * 0.022 + Math.sin(tSec * 1.43 + 1.1) * 0.009) * camDyn;
+    const organicElev =
+      (Math.cos(tSec * 0.53 + 0.4) * 0.014 + Math.sin(tSec * 1.19 + 2.2) * 0.006) * camDyn;
+    const organicMicroX = Math.sin(tSec * 0.89 + 0.7) * 0.018 * camDyn;
+    const organicMicroY = Math.cos(tSec * 1.13 + 0.3) * 0.014 * camDyn;
 
     const bounds = this.computeActiveBounds(visual, hero, envType, shot);
     const vFovRad = (50 * Math.PI) / 180;
@@ -3475,73 +4143,97 @@ export class Maou3DStage {
 
     let az = 0.22; // +12.5 deg clean 3/4 view
     let elev = 0.44; // ~25 deg downward look
-    const pushFactor = 1.0 - Math.min(0.14, sceneElapsedSec * 0.02 * camDyn);
+    const dollyProgress = easeInOutCubic(Math.min(1, Math.max(0, sceneElapsedSec) / 4.2));
+    const pushFactor = 1.0 - dollyProgress * Math.min(0.14, 0.088 * camDyn);
     const extraCamOrbit = camDyn > 1.02 ? Math.sin(tSec * 0.65 * camDyn) * 0.14 * (camDyn - 0.85) : 0;
     const extraCamElev = camDyn > 1.02 ? Math.cos(tSec * 0.5 * camDyn) * 0.04 * (camDyn - 0.85) : 0;
 
     if (shot === "isometric_cutaway") {
-      az = 0.46 + Math.sin(tSec * 0.45 * camDyn) * 0.07 * camDyn + extraCamOrbit;
-      elev = 0.54 + extraCamElev;
+      az = 0.46 + Math.sin(tSec * 0.45 * camDyn) * 0.07 * camDyn + extraCamOrbit + organicAz;
+      elev = 0.54 + extraCamElev + organicElev;
       dist *= 1.04;
     } else if (shot === "side_inspection") {
-      az = -0.44 + Math.cos(tSec * 0.45 * camDyn) * 0.06 * camDyn + extraCamOrbit;
-      elev = 0.36 + extraCamElev;
+      az = -0.44 + Math.cos(tSec * 0.45 * camDyn) * 0.06 * camDyn + extraCamOrbit + organicAz;
+      elev = 0.36 + extraCamElev + organicElev;
       dist *= 0.98;
     } else if (shot === "corridor_view") {
-      az = Math.sin(tSec * 0.45 * camDyn) * 0.08 * camDyn + extraCamOrbit;
-      elev = 0.32 + extraCamElev;
+      az = Math.sin(tSec * 0.45 * camDyn) * 0.08 * camDyn + extraCamOrbit + organicAz;
+      elev = 0.32 + extraCamElev + organicElev;
       dist *= 1.06;
     } else if (shot === "hero_low") {
-      az = Math.sin(tSec * 0.5 * camDyn) * 0.25 * camDyn + extraCamOrbit;
-      elev = 0.18 + extraCamElev;
+      az = Math.sin(tSec * 0.5 * camDyn) * 0.25 * camDyn + extraCamOrbit + organicAz;
+      elev = 0.18 + extraCamElev + organicElev;
       dist *= 1.02;
     } else if (shot === "disaster_shake") {
-      az = 0.14 + extraCamOrbit * 0.7;
-      elev = 0.38 + extraCamElev;
+      az = 0.14 + extraCamOrbit * 0.7 + organicAz;
+      elev = 0.38 + extraCamElev + organicElev;
       dist *= 0.94;
     } else if (shot === "room_closeup" || shot === "bunker_view") {
-      az = 0.18 + Math.sin(tSec * 0.4 * camDyn) * 0.06 * camDyn + extraCamOrbit;
-      elev = 0.16 + extraCamElev;
+      az = 0.18 + Math.sin(tSec * 0.4 * camDyn) * 0.06 * camDyn + extraCamOrbit + organicAz;
+      elev = 0.16 + extraCamElev + organicElev;
       dist *= 1.12;
     } else if (shot === "rooftop_view") {
-      az = 0.34 + Math.sin(tSec * 0.35 * camDyn) * 0.06 * camDyn + extraCamOrbit;
-      elev = 0.46 + extraCamElev;
+      az = 0.34 + Math.sin(tSec * 0.35 * camDyn) * 0.06 * camDyn + extraCamOrbit + organicAz;
+      elev = 0.46 + extraCamElev + organicElev;
       dist *= 1.18;
     } else if (shot === "full_cross_section") {
-      az = Math.sin(tSec * 0.35 * camDyn) * 0.06 * camDyn + extraCamOrbit;
-      elev = 0.14 + extraCamElev;
+      az = Math.sin(tSec * 0.35 * camDyn) * 0.06 * camDyn + extraCamOrbit + organicAz;
+      elev = 0.14 + extraCamElev + organicElev;
       dist *= 1.24;
     } else if (shot === "macro_plate") {
-      az = 0.14 + Math.sin(tSec * 0.5 * camDyn) * 0.05 * camDyn + extraCamOrbit;
-      elev = 0.52 + extraCamElev;
+      az = 0.14 + Math.sin(tSec * 0.5 * camDyn) * 0.05 * camDyn + extraCamOrbit + organicAz;
+      elev = 0.52 + extraCamElev + organicElev;
       dist *= 1.08;
     } else {
-      az = 0.20 + Math.sin(tSec * 0.4 * camDyn) * 0.05 * camDyn + extraCamOrbit;
-      elev = 0.20 + extraCamElev;
+      az = 0.20 + Math.sin(tSec * 0.4 * camDyn) * 0.05 * camDyn + extraCamOrbit + organicAz;
+      elev = 0.20 + extraCamElev + organicElev;
       dist *= 1.18;
     }
 
     const activeDist = Math.max(3.85, dist * pushFactor * 1.14);
     const horizDist = activeDist * Math.cos(elev);
-    const camX = bounds.cx + Math.sin(az) * horizDist + shakeX;
-    const camY = bounds.cy + Math.sin(elev) * activeDist + shakeY;
+    const camX = bounds.cx + Math.sin(az) * horizDist + shakeX + organicMicroX;
+    const camY = bounds.cy + Math.sin(elev) * activeDist + shakeY + organicMicroY;
     const camZ = bounds.cz + Math.cos(az) * horizDist;
 
     // Look slightly above center so the 3D subject settles cleanly in the open middle stage (y=260..740), clear of top HUD & bottom subtitles
     const lookYOffset = Math.min(0.24, Math.max(0.06, bounds.spanH * 0.08));
     this.camPosGoal.set(camX, camY, camZ);
-    this.camLookGoal.set(bounds.cx, bounds.cy + lookYOffset, bounds.cz);
+    this.camLookGoal.set(bounds.cx + organicMicroX * 0.35, bounds.cy + lookYOffset + organicMicroY * 0.35, bounds.cz);
 
     const curCamSceneKey = `${worldKey}::${sceneNum}::${shot}`;
     if (this.lastCamSceneKey !== curCamSceneKey) {
+      const hadPreviousShot = Boolean(this.lastCamSceneKey);
       this.lastCamSceneKey = curCamSceneKey;
-      this.camera.position.copy(this.camPosGoal);
-      this.cameraTarget.copy(this.camLookGoal);
+      if (hadPreviousShot && sceneElapsedSec < 0.65) {
+        this.camTransitionFromPos = this.camera.position.clone();
+        this.camTransitionFromLook = this.cameraTarget.clone();
+        this.camTransitionStartSec = sceneElapsedSec;
+      } else {
+        this.camTransitionFromPos = null;
+        this.camTransitionFromLook = null;
+        this.camera.position.copy(this.camPosGoal);
+        this.cameraTarget.copy(this.camLookGoal);
+      }
+    }
+
+    if (this.camTransitionFromPos && sceneElapsedSec < 0.65) {
+      const transU = easeOutCubic(Math.min(1, Math.max(0, (sceneElapsedSec - this.camTransitionStartSec) / 0.58)));
+      this.camera.position.lerpVectors(this.camTransitionFromPos, this.camPosGoal, transU);
+      this.cameraTarget.lerpVectors(this.camTransitionFromLook, this.camLookGoal, transU);
+      if (transU >= 0.999) {
+        this.camTransitionFromPos = null;
+        this.camTransitionFromLook = null;
+      }
     } else {
-      this.camera.position.lerp(this.camPosGoal, 0.14);
-      this.cameraTarget.lerp(this.camLookGoal, 0.14);
+      const camDamp = 1 - Math.exp(-0.22 * (0.8 + camDyn * 0.2));
+      this.camera.position.lerp(this.camPosGoal, camDamp);
+      this.cameraTarget.lerp(this.camLookGoal, camDamp);
     }
     this.camera.lookAt(this.cameraTarget);
+    const subtleRoll =
+      (phase === "TAPI" ? Math.sin(tSec * 3.8) * 0.016 : Math.sin(tSec * 0.78) * 0.006) * camDyn;
+    this.camera.rotation.z += subtleRoll;
 
     // 2. OPEN UNDERGROUND BUNKER CUTAWAY & ROOF VISIBILITY + ANIMATE "IPUL"
     if ((visual.stage3d?.environment === "house_bunker" || hero === "bitcoin_bunker") && this.dioramaGroup) {
@@ -3625,46 +4317,138 @@ export class Maou3DStage {
     const wkAmp = workerEnergy * Math.sqrt(motionMul);
     const idleBreath = Math.sin(tSec * 3.1 * workerEnergy) * 0.022 * wkAmp;
     const anticipationSway = Math.sin(tSec * 1.9 * workerEnergy) * 0.09 * wkAmp;
+    const vEnergy = Math.max(0, Math.min(1, Number(voiceEnergy) || 0));
+    let stretchY = 1.0;
 
     if (action === "cover_ears") {
-      wk.hips.position.y = 0.68 + Math.sin(tSec * 14) * 0.03 * wkAmp;
-      wk.hips.rotation.y = anticipationSway * 0.7;
-      wk.leftArm.rotation.set(-2.25, 0, -0.45);
-      wk.rightArm.rotation.set(-2.25, 0, 0.45);
-      wk.head.rotation.y = Math.sin(tSec * 14) * 0.28 * wkAmp;
+      const wave = Math.sin(tSec * 14);
+      wk.hips.position.y = 0.68 + wave * 0.03 * wkAmp;
+      wk.hips.rotation.set(0.08, anticipationSway * 0.7, 0);
+      wk.leftArm.rotation.set(-1.75, 0, -0.52);
+      wk.rightArm.rotation.set(-1.75, 0, 0.52);
+      if (wk.leftForearm) wk.leftForearm.rotation.set(-1.25, 0, 0.35);
+      if (wk.rightForearm) wk.rightForearm.rotation.set(-1.25, 0, -0.35);
+      wk.head.rotation.set(0.12, wave * 0.28 * wkAmp, 0);
+      stretchY = 1.0 - Math.abs(wave) * 0.04 * wkAmp;
       wk.toolGroup.visible = false;
     } else if (action === "long_net") {
+      const swing = Math.sin(tSec * 4 * workerEnergy);
       wk.hips.position.y = 0.68 + Math.sin(tSec * 3.5) * 0.025 * wkAmp + idleBreath;
-      wk.hips.rotation.y = anticipationSway;
-      wk.leftArm.rotation.set(-1.1 + idleBreath * 4, 0, 0);
-      wk.rightArm.rotation.set(-1.35 + Math.sin(tSec * 4 * workerEnergy) * 0.22 * wkAmp, 0, 0.1);
-      wk.head.rotation.x = 0.15 + idleBreath * 2;
-      wk.head.rotation.y = anticipationSway * 0.8;
+      wk.hips.rotation.set(0.12, anticipationSway, 0);
+      wk.leftArm.rotation.set(-0.95 + idleBreath * 4, 0, -0.1);
+      wk.rightArm.rotation.set(-1.15 + swing * 0.22 * wkAmp, 0, 0.14);
+      if (wk.leftForearm) wk.leftForearm.rotation.set(-0.55, 0, 0.12);
+      if (wk.rightForearm) wk.rightForearm.rotation.set(-0.48 + swing * 0.18 * wkAmp, 0, -0.08);
+      wk.head.rotation.set(0.15 + idleBreath * 2, anticipationSway * 0.8, 0);
+      stretchY = 1.0 + Math.cos(tSec * 3.5) * 0.032 * wkAmp;
       wk.toolGroup.visible = true;
     } else if (action === "panic" || phase === "TAPI") {
-      wk.hips.position.y = 0.68 + Math.abs(Math.sin(tSec * 12 * Math.sqrt(workerEnergy))) * 0.1 * wkAmp;
-      wk.hips.rotation.y = Math.sin(tSec * 8) * 0.14 * wkAmp;
-      wk.leftArm.rotation.set(-2.35 + Math.sin(tSec * 15) * 0.4 * wkAmp, 0, 0);
-      wk.rightArm.rotation.set(-2.35 - Math.sin(tSec * 15) * 0.4 * wkAmp, 0, 0);
-      wk.head.rotation.y = Math.sin(tSec * 12) * 0.3 * wkAmp;
+      const hopPhase = tSec * 11 * Math.sqrt(workerEnergy);
+      const hop = Math.abs(Math.sin(hopPhase));
+      const anticipateDip = Math.cos(hopPhase * 2) * 0.055;
+      wk.hips.position.y = 0.68 + hop * 0.11 * wkAmp;
+      wk.hips.rotation.set(-0.04 + anticipateDip, Math.sin(tSec * 8) * 0.14 * wkAmp, 0);
+      wk.leftArm.rotation.set(-2.05 + Math.sin(tSec * 15) * 0.38 * wkAmp, 0, -0.26);
+      wk.rightArm.rotation.set(-2.05 - Math.sin(tSec * 15) * 0.38 * wkAmp, 0, 0.26);
+      if (wk.leftForearm) wk.leftForearm.rotation.set(-0.68 + Math.cos(tSec * 15) * 0.28 * wkAmp, 0, 0.18);
+      if (wk.rightForearm) wk.rightForearm.rotation.set(-0.68 - Math.cos(tSec * 15) * 0.28 * wkAmp, 0, -0.18);
+      wk.head.rotation.set(-0.08, Math.sin(tSec * 12) * 0.3 * wkAmp, Math.sin(tSec * 10) * 0.08);
+      stretchY = 1.0 + (hop - 0.38) * 0.12 * wkAmp;
       wk.toolGroup.visible = false;
     } else if (action === "celebrate" || phase === "CLIMAX") {
-      wk.hips.position.y = 0.68 + Math.abs(Math.sin(tSec * 7.5 * Math.sqrt(workerEnergy))) * 0.14 * wkAmp;
-      wk.hips.rotation.y = Math.sin(tSec * 3.4) * 0.16 * wkAmp;
-      wk.leftArm.rotation.set(-2.65 + Math.sin(tSec * 7.5) * 0.18 * wkAmp, 0, 0);
-      wk.rightArm.rotation.set(-2.65 - Math.sin(tSec * 7.5) * 0.18 * wkAmp, 0, 0);
-      wk.head.rotation.y = Math.sin(tSec * 3) * 0.18 * wkAmp;
+      const jumpPhase = tSec * 7.5 * Math.sqrt(workerEnergy);
+      const jump = Math.abs(Math.sin(jumpPhase));
+      wk.hips.position.y = 0.68 + jump * 0.14 * wkAmp;
+      wk.hips.rotation.set(0.02, Math.sin(tSec * 3.4) * 0.16 * wkAmp, 0);
+      wk.leftArm.rotation.set(-2.45 + Math.sin(tSec * 7.5) * 0.18 * wkAmp, 0, -0.28);
+      wk.rightArm.rotation.set(-2.45 - Math.sin(tSec * 7.5) * 0.18 * wkAmp, 0, 0.28);
+      if (wk.leftForearm) wk.leftForearm.rotation.set(-0.35 + Math.cos(tSec * 7.5) * 0.22, 0, 0.14);
+      if (wk.rightForearm) wk.rightForearm.rotation.set(-0.35 - Math.cos(tSec * 7.5) * 0.22, 0, -0.14);
+      wk.head.rotation.set(-0.06, Math.sin(tSec * 3) * 0.18 * wkAmp, Math.sin(tSec * 4) * 0.06);
+      stretchY = 1.0 + (jump - 0.35) * 0.14 * wkAmp;
       wk.toolGroup.visible = false;
     } else {
       const w = Math.sin(tSec * 5.2 * Math.sqrt(workerEnergy));
+      const wAnticipate = Math.cos(tSec * 5.2 * Math.sqrt(workerEnergy));
       wk.hips.position.y = 0.68 + Math.abs(w) * 0.028 * wkAmp + Math.abs(idleBreath);
-      wk.hips.rotation.x = 0.18 + w * 0.06 * wkAmp;
-      wk.hips.rotation.y = anticipationSway;
-      wk.rightArm.rotation.set(-1.18 + w * 0.42 * wkAmp, 0, Math.cos(tSec * 5.2) * 0.2 * wkAmp);
-      wk.leftArm.rotation.set(-1.05 - w * 0.3 * wkAmp, 0, -anticipationSway * 0.5);
-      wk.head.rotation.x = 0.22 + w * 0.06 * wkAmp;
-      wk.head.rotation.y = Math.sin(tSec * 2.1 * workerEnergy) * 0.14 * wkAmp;
+      wk.hips.rotation.set(0.16 + w * 0.06 * wkAmp, anticipationSway, 0);
+      wk.rightArm.rotation.set(-0.88 + w * 0.34 * wkAmp, 0, 0.14 + wAnticipate * 0.16 * wkAmp);
+      wk.leftArm.rotation.set(-0.78 - w * 0.24 * wkAmp, 0, -0.12 - anticipationSway * 0.45);
+      if (wk.rightForearm) wk.rightForearm.rotation.set(-0.62 - wAnticipate * 0.32 * wkAmp, 0, -0.1);
+      if (wk.leftForearm) wk.leftForearm.rotation.set(-0.56 + w * 0.24 * wkAmp, 0, 0.1);
+      wk.head.rotation.set(0.18 + w * 0.05 * wkAmp + vEnergy * 0.05, Math.sin(tSec * 2.1 * workerEnergy) * 0.14 * wkAmp, 0);
+      stretchY = 1.0 + wAnticipate * 0.042 * wkAmp + idleBreath * 0.8;
       wk.toolGroup.visible = action === "stir" || action === "heat" || this.worker.capingHat.visible;
+    }
+
+    // Squash-and-stretch volume preservation on Ipul's torso/hips + subtle chest anticipation
+    const clampedStretchY = Math.max(0.88, Math.min(1.14, stretchY));
+    const squashXZ = 1 / Math.sqrt(clampedStretchY);
+    wk.hips.scale.set(squashXZ, clampedStretchY, squashXZ);
+    if (wk.chest) {
+      wk.chest.rotation.y = Math.sin(tSec * 2.4 * workerEnergy) * 0.06 * wkAmp;
+      wk.chest.rotation.x = idleBreath * 1.1;
+    }
+
+    // Expressive Facial Rig: Natural Blink + Mood Eyebrows + Audio-Synced Mouth!
+    const blinkCycle = ((tSec % 3.4) + 3.4) % 3.4;
+    const blinkAmount = blinkCycle > 3.22 && blinkCycle < 3.36 ? Math.sin(((blinkCycle - 3.22) / 0.14) * Math.PI) : 0;
+    const lidRotX = -0.78 + blinkAmount * 0.88;
+    if (wk.leftEyelid) wk.leftEyelid.rotation.x = lidRotX;
+    if (wk.rightEyelid) wk.rightEyelid.rotation.x = lidRotX;
+
+    const isPanicFace = action === "panic" || action === "cover_ears" || phase === "TAPI";
+    const isHappyFace = action === "celebrate" || phase === "CLIMAX";
+    if (wk.leftBrow && wk.rightBrow) {
+      if (isPanicFace) {
+        wk.leftBrow.position.y = 0.098;
+        wk.rightBrow.position.y = 0.098;
+        wk.leftBrow.rotation.z = Math.PI / 2 + 0.34;
+        wk.rightBrow.rotation.z = Math.PI / 2 - 0.34;
+      } else if (isHappyFace) {
+        wk.leftBrow.position.y = 0.102;
+        wk.rightBrow.position.y = 0.102;
+        wk.leftBrow.rotation.z = Math.PI / 2 + 0.12;
+        wk.rightBrow.rotation.z = Math.PI / 2 - 0.12;
+      } else {
+        wk.leftBrow.position.y = 0.088 + vEnergy * 0.01;
+        wk.rightBrow.position.y = 0.088 + vEnergy * 0.01;
+        wk.leftBrow.rotation.z = Math.PI / 2 - 0.12;
+        wk.rightBrow.rotation.z = Math.PI / 2 + 0.12;
+      }
+    }
+
+    if (wk.mouthInner && wk.mouthSmileBar) {
+      if (vEnergy > 0.03) {
+        const syllable = 0.72 + Math.abs(Math.sin(tSec * 17.5)) * 0.38;
+        const openAmt = Math.min(1.0, vEnergy * 1.18 * syllable);
+        wk.mouthInner.visible = true;
+        wk.mouthInner.scale.set(0.88 + openAmt * 0.36, 0.2 + openAmt * 0.96, 0.48);
+        if (wk.mouthTongue) {
+          wk.mouthTongue.visible = openAmt > 0.25;
+          wk.mouthTongue.position.y = -0.012 - openAmt * 0.012;
+        }
+        wk.mouthSmileBar.visible = openAmt < 0.24;
+      } else if (isPanicFace) {
+        wk.mouthInner.visible = true;
+        wk.mouthInner.scale.set(0.68, 0.84 + Math.sin(tSec * 18) * 0.12, 0.48);
+        if (wk.mouthTongue) wk.mouthTongue.visible = true;
+        wk.mouthSmileBar.visible = false;
+      } else {
+        wk.mouthInner.visible = isHappyFace;
+        wk.mouthInner.scale.set(1.12, isHappyFace ? 0.52 : 0.16, 0.45);
+        if (wk.mouthTongue) wk.mouthTongue.visible = isHappyFace;
+        wk.mouthSmileBar.visible = !isHappyFace;
+      }
+    }
+
+    if (wk.contactShadow) {
+      const jumpLift = Math.max(0, wk.hips.position.y - 0.68);
+      const shScale = Math.max(0.68, 1 - jumpLift * 1.45);
+      wk.contactShadow.scale.set(shScale, shScale, 1);
+      if (wk.contactShadow.material) {
+        wk.contactShadow.material.opacity = Math.max(0.2, 0.5 * (1 - jumpLift * 2.1));
+      }
     }
 
     // 3. ANIMATE CUSTOM GEMINI 3D TIMELINE OBJECTS (+ VT-INSPIRED VECTORS / SPOTLIGHT / EXPLODE / THERMAL!)
@@ -3700,7 +4484,12 @@ export class Maou3DStage {
         ey += node.explodeY * easeOutBack(expProgress);
       }
 
-      if (node.motion === "float" || node.motion === "bob") ey += Math.sin(tSec * 2.8 * motionMul + node.seed) * 0.09 * motionMul;
+      if (node.motion === "float" || node.motion === "bob") {
+        ey += Math.sin(tSec * 2.8 * motionMul + node.seed) * 0.09 * motionMul;
+      } else if (node.motion === "idle_float") {
+        ey += Math.sin(tSec * 2.2 * motionMul + node.seed) * 0.075 * motionMul;
+        node.mesh.rotation.y = node.baseRy + Math.sin(tSec * 0.85 * motionMul + node.seed) * 0.16;
+      }
       if (node.motion === "shake") {
         ex += Math.sin(tSec * 48 + node.seed) * 0.045 * motionMul;
         ez += Math.cos(tSec * 42 + node.seed) * 0.025 * motionMul;
@@ -3715,6 +4504,18 @@ export class Maou3DStage {
 
       node.mesh.position.set(ex, ey, ez);
       node.mesh.scale.setScalar(scale);
+
+      // Keep each object's soft contact shadow grounded directly beneath it and responsive to lift!
+      if (node.contactShadow) {
+        const lift = Math.max(0, ey - node.baseY);
+        node.contactShadow.position.set(ex, node.floorY ?? 0.044, ez);
+        const sFactor = Math.max(0.45, scale * (1 - lift * 0.42));
+        node.contactShadow.scale.set(sFactor, sFactor, 1);
+        if (node.contactShadow.material) {
+          const baseOp = node.contactShadow.userData?.baseOpacity ?? 0.44;
+          node.contactShadow.material.opacity = Math.max(0.1, baseOp * Math.max(0.3, 1 - lift * 0.65));
+        }
+      }
 
       // @dekodaid Dynamic Thermal Heat Shift (cool tone -> glowing molten crimson/orange!)
       if (node.thermalGlow && node.baseMat?.emissive) {

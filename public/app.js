@@ -4356,7 +4356,7 @@ function renderCompositeFrame({
     }
     if (!renderedPrimary && stage3dReady && stage3d) {
       try {
-        stage3d.renderFrame(scene, currentScript.topic || "", tSec, sceneElapsedSec);
+        stage3d.renderFrame(scene, currentScript.topic || "", tSec, sceneElapsedSec, liveVoice);
         ctx.drawImage(stage3d.domElement, 0, 0, canvas.width, canvas.height);
         renderedStage3D = true;
         renderedPrimary = true;
