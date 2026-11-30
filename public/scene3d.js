@@ -3,7 +3,13 @@
 // Features extruded slotted stator + copper windings, stone-tiled cutaway pond + fish drop shadows,
 // curved golden rice paddy ditch + palm + flag, beveled Blender-style geometry, and 10+ composite prefabs.
 
-import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js";
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
+
+const DRACO_DECODER_CDN_PATH =
+  "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/gltf/";
+const GLB_FETCH_TIMEOUT_MS = 10_000;
 
 // ============================================================================
 // 1. PROCEDURAL TEXTURES & BEVELED GEOMETRY HELPERS
@@ -1395,6 +1401,15 @@ export class Maou3DStage {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0xfff7ed);
 
+    // Procedural Studio HDRI Environment Map so PBR metals/glass/liquids reflect cleanly
+    this.envMap = this.createStudioEnvMap();
+    if (this.envMap) {
+      this.scene.environment = this.envMap;
+      if ("environmentIntensity" in this.scene) {
+        this.scene.environmentIntensity = 0.85;
+      }
+    }
+
     this.camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 80);
     this.camera.position.set(0.28, 1.38, 2.75);
     this.cameraTarget = new THREE.Vector3(0, 0.28, 0.0);
@@ -1409,7 +1424,7 @@ export class Maou3DStage {
     const sun = new THREE.DirectionalLight(0xfffbeb, 1.65);
     sun.position.set(3.8, 7.2, 4.5);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.near = 0.5;
     sun.shadow.camera.far = 20;
     sun.shadow.camera.left = -3.8;
@@ -1456,15 +1471,242 @@ export class Maou3DStage {
     this.customFlows = [];
     this.customParticles = [];
     this.customVectors = [];
+
+    this.glbCache = new Map();
+    this.glbPendingPromises = new Map();
+    this.glbFailedUrls = new Map();
+    this.dracoLoader = null;
+    this.gltfLoader = null;
+    try {
+      this.dracoLoader = new DRACOLoader();
+      this.dracoLoader.setDecoderPath(DRACO_DECODER_CDN_PATH);
+      this.gltfLoader = new GLTFLoader();
+      this.gltfLoader.setDRACOLoader(this.dracoLoader);
+    } catch {}
   }
 
   get domElement() {
     return this.renderer.domElement;
   }
 
+  /**
+   * Resizes the WebGL drawing buffer and updates camera aspect for native 720p/1080p MP4 exports.
+   */
+  resize(width, height) {
+    const w = Math.max(1, Math.round(Number(width) || 540));
+    const h = Math.max(1, Math.round(Number(height) || 960));
+    if (this.width === w && this.height === h) return;
+    this.width = w;
+    this.height = h;
+    this.renderer.setPixelRatio(1);
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix?.();
+  }
+
+  createStudioEnvMap() {
+    if (typeof THREE.PMREMGenerator !== "function") return null;
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const envScene = new THREE.Scene();
+      envScene.background = new THREE.Color(0xeef2f6);
+      const skylight = new THREE.Mesh(
+        new THREE.PlaneGeometry(16, 16),
+        new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide })
+      );
+      skylight.position.set(0, 8, 0);
+      skylight.rotation.x = Math.PI / 2;
+      envScene.add(skylight);
+
+      const warmKeyPanel = new THREE.Mesh(
+        new THREE.PlaneGeometry(12, 7),
+        new THREE.MeshBasicMaterial({ color: 0xfffbeb, side: THREE.DoubleSide })
+      );
+      warmKeyPanel.position.set(-8, 3, 2);
+      warmKeyPanel.rotation.y = Math.PI / 2;
+      envScene.add(warmKeyPanel);
+
+      const coolFillPanel = new THREE.Mesh(
+        new THREE.PlaneGeometry(12, 7),
+        new THREE.MeshBasicMaterial({ color: 0xe0f2fe, side: THREE.DoubleSide })
+      );
+      coolFillPanel.position.set(8, 3, 2);
+      coolFillPanel.rotation.y = -Math.PI / 2;
+      envScene.add(coolFillPanel);
+
+      const floorBounce = new THREE.Mesh(
+        new THREE.PlaneGeometry(16, 16),
+        new THREE.MeshBasicMaterial({ color: 0xd6c7b2, side: THREE.DoubleSide })
+      );
+      floorBounce.position.set(0, -6, 0);
+      floorBounce.rotation.x = -Math.PI / 2;
+      envScene.add(floorBounce);
+
+      const rt = pmrem.fromScene(envScene, 0.04);
+      pmrem.dispose();
+      envScene.traverse((c) => {
+        if (c.isMesh) {
+          c.geometry?.dispose?.();
+          c.material?.dispose?.();
+        }
+      });
+      return rt.texture;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Normalizes an imported GLB scene into a clean 1-unit unit cube with base anchored at Y = 0.
+   */
+  normalizeGlbTemplate(rawRoot) {
+    const wrapper = new THREE.Group();
+    if (!rawRoot) return wrapper;
+    rawRoot.updateMatrixWorld?.(true);
+
+    let cx = 0;
+    let minY = 0;
+    let cz = 0;
+    let normScale = 1.0;
+
+    if (typeof THREE.Box3 === "function") {
+      try {
+        const box = new THREE.Box3().setFromObject(rawRoot);
+        const size = new THREE.Vector3();
+        const center = new THREE.Vector3();
+        box.getSize(size);
+        box.getCenter(center);
+        const maxDim = Math.max(size.x || 0, size.y || 0, size.z || 0);
+        if (Number.isFinite(maxDim) && maxDim > 0.0001) {
+          normScale = 1.0 / maxDim;
+          cx = center.x;
+          minY = box.min.y;
+          cz = center.z;
+        }
+      } catch {}
+    }
+
+    rawRoot.scale.multiplyScalar(normScale);
+    rawRoot.position.set(-cx * normScale, -minY * normScale, -cz * normScale);
+    rawRoot.traverse((ch) => {
+      if (ch.isMesh) {
+        ch.castShadow = true;
+        ch.receiveShadow = true;
+        ch.userData = { ...(ch.userData || {}), sharedGlbAsset: true };
+      }
+    });
+    wrapper.add(rawRoot);
+    wrapper.updateMatrixWorld?.(true);
+    return wrapper;
+  }
+
+  /**
+   * Loads & caches an external .glb model (supports Draco compression) with a strict timeout and safe null fallback.
+   */
+  async loadGlbModel(url, { timeoutMs = GLB_FETCH_TIMEOUT_MS } = {}) {
+    const cleanUrl = String(url || "").trim();
+    if (!cleanUrl || !this.gltfLoader) return null;
+    if (!/^(https?:\/\/|\/|blob:|data:)/i.test(cleanUrl)) return null;
+
+    if (this.glbCache.has(cleanUrl)) {
+      return this.glbCache.get(cleanUrl);
+    }
+
+    const failedAt = this.glbFailedUrls.get(cleanUrl);
+    if (failedAt && Date.now() - failedAt < 30_000) {
+      return null;
+    }
+
+    if (this.glbPendingPromises.has(cleanUrl)) {
+      return await this.glbPendingPromises.get(cleanUrl);
+    }
+
+    const task = (async () => {
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+      let timerId = null;
+      const deadlinePromise = new Promise((_, reject) => {
+        timerId = setTimeout(() => {
+          try {
+            controller?.abort();
+          } catch {}
+          reject(new Error(`GLB load timeout (${timeoutMs}ms): ${cleanUrl}`));
+        }, timeoutMs);
+      });
+
+      try {
+        const workPromise = (async () => {
+          const resp = await fetch(cleanUrl, controller ? { signal: controller.signal } : undefined);
+          if (!resp.ok) {
+            throw new Error(`HTTP ${resp.status}`);
+          }
+          const arrayBuf = await resp.arrayBuffer();
+          if (!arrayBuf || arrayBuf.byteLength < 12) {
+            throw new Error("GLB payload kosong");
+          }
+          const resourceBase = cleanUrl.startsWith("data:")
+            ? ""
+            : cleanUrl.slice(0, cleanUrl.lastIndexOf("/") + 1);
+          const gltf = await this.gltfLoader.parseAsync(arrayBuf, resourceBase);
+          if (!gltf?.scene) {
+            throw new Error("GLB tidak memiliki scene root");
+          }
+          const normalized = this.normalizeGlbTemplate(gltf.scene);
+          this.glbCache.set(cleanUrl, normalized);
+          return normalized;
+        })();
+
+        return await Promise.race([workPromise, deadlinePromise]);
+      } catch (err) {
+        console.warn(`loadGlbModel fallback (${cleanUrl}):`, err?.message || err);
+        this.glbFailedUrls.set(cleanUrl, Date.now());
+        return null;
+      } finally {
+        if (timerId !== null) clearTimeout(timerId);
+        this.glbPendingPromises.delete(cleanUrl);
+      }
+    })();
+
+    this.glbPendingPromises.set(cleanUrl, task);
+    return await task;
+  }
+
+  /**
+   * Preloads all external .glb model URLs referenced across scenes before deterministic MP4 export starts.
+   */
+  async ensureAssetsReady(scenes = [], opts = {}) {
+    const urls = new Set();
+    for (const sc of scenes || []) {
+      const objs = sc?.visual?.stage3d?.objects || [];
+      for (const o of objs) {
+        if (o?.modelUrl) urls.add(String(o.modelUrl).trim());
+      }
+      const glbList = sc?.visual?.glbModels || [];
+      for (const g of glbList) {
+        if (typeof g === "string") urls.add(g.trim());
+        else if (g?.modelUrl || g?.url) urls.add(String(g.modelUrl || g.url).trim());
+      }
+    }
+    const cleanList = Array.from(urls).filter(Boolean);
+    if (!cleanList.length) return { total: 0, loaded: 0, failed: 0 };
+
+    const settled = await Promise.allSettled(
+      cleanList.map((u) => this.loadGlbModel(u, opts))
+    );
+    let loaded = 0;
+    let failed = 0;
+    for (const r of settled) {
+      if (r.status === "fulfilled" && r.value) loaded++;
+      else failed++;
+    }
+    if (loaded > 0) {
+      this.activeKey = "";
+    }
+    return { total: cleanList.length, loaded, failed };
+  }
+
   clearDiorama() {
     this.dioramaGroup.traverse((child) => {
-      if (child.isMesh || child.isLineSegments) {
+      if ((child.isMesh || child.isLineSegments) && !child.userData?.sharedGlbAsset) {
         if (child.geometry) child.geometry.dispose?.();
         if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose?.());
         else child.material?.dispose?.();
@@ -1863,6 +2105,10 @@ export class Maou3DStage {
   }
 
   applySkyLighting(skyMode = "day") {
+    if ("environmentIntensity" in this.scene) {
+      this.scene.environmentIntensity =
+        skyMode === "night" ? 0.45 : skyMode === "heat_alert" ? 0.65 : 0.85;
+    }
     if (skyMode === "night") {
       this.scene.background = new THREE.Color(0x0b0f1a);
       this.scene.fog = new THREE.FogExp2(0x0b0f1a, 0.022);
@@ -1951,22 +2197,30 @@ export class Maou3DStage {
     this.worker.capingHat.visible = envType === "farm_trench";
     this.worker.chefHat.visible = envType === "kitchen_tile";
 
+    const extraGlbs = this.extractGlbObjectSpecs(visual);
+    const isMajorPreset =
+      hero === "ice_cream" ||
+      hero === "betta_fish" ||
+      hero === "arowana_fish" ||
+      hero === "fan_blades" ||
+      hero === "rice_fish" ||
+      hero === "stingray_pond" ||
+      hero === "bitcoin_bunker" ||
+      hero === "supersonic_jet";
+
     // A. CUSTOM GEMINI 3D SCENE COMPILER (FOR ANY TOPIC!)
     if (
       hero === "custom_stage" ||
-      (Array.isArray(s3d.objects) &&
-        s3d.objects.length >= 2 &&
-        hero !== "ice_cream" &&
-        hero !== "betta_fish" &&
-        hero !== "arowana_fish" &&
-        hero !== "fan_blades" &&
-        hero !== "rice_fish" &&
-        hero !== "stingray_pond" &&
-        hero !== "bitcoin_bunker" &&
-        hero !== "supersonic_jet")
+      (Array.isArray(s3d.objects) && s3d.objects.length >= 2 && !isMajorPreset)
     ) {
-      this.buildGeminiCustomObjects(s3d.objects || []);
+      this.buildGeminiCustomObjects([...(s3d.objects || []), ...extraGlbs], worldKey);
       return;
+    }
+
+    const usesCuratedBranch =
+      isMajorPreset || hero === "ornamental_fish" || hero === "catfish";
+    if (usesCuratedBranch && extraGlbs.length) {
+      this.buildGeminiCustomObjects(extraGlbs, worldKey);
     }
 
     // B. CURATED ES KRIM KITCHEN DIORAMA
@@ -2539,13 +2793,23 @@ export class Maou3DStage {
       return;
     }
 
-    this.buildGeminiCustomObjects(s3d.objects || []);
+    this.buildGeminiCustomObjects([...(s3d.objects || []), ...extraGlbs], worldKey);
+  }
+
+  /**
+   * Normalizes optional visual.glbModels entries into custom-object glb_model descriptors.
+   */
+  extractGlbObjectSpecs(visual) {
+    if (!Array.isArray(visual?.glbModels) || !visual.glbModels.length) return [];
+    return visual.glbModels.map((g) =>
+      typeof g === "string" ? { kind: "glb_model", modelUrl: g } : { kind: "glb_model", ...g }
+    );
   }
 
   // ============================================================================
-  // 5B. GEMINI COMPOSITE 3D PREFAB & ROUNDED BEVEL OBJECT COMPILER
+  // 5B. GEMINI COMPOSITE 3D PREFAB, GLB ASSET & ROUNDED BEVEL OBJECT COMPILER
   // ============================================================================
-  buildGeminiCustomObjects(objects = []) {
+  buildGeminiCustomObjects(objects = [], worldKey = "") {
     objects.slice(0, 12).forEach((o, idx) => {
       const baseColor = new THREE.Color(o.color || "#38bdf8");
       const mat = o.glass
@@ -2556,6 +2820,88 @@ export class Maou3DStage {
             metalness: o.metallic ? 0.65 : 0.18,
             roughness: o.metallic ? 0.26 : 0.42
           });
+
+      if (o.kind === "glb_model" || o.modelUrl) {
+        const cleanUrl = String(o.modelUrl || "").trim();
+        const targetScale = Math.max(0.15, Math.min(4.5, Number(o.scale) || 1.15));
+        const wrapper = new THREE.Group();
+        const template = cleanUrl ? this.glbCache.get(cleanUrl) : null;
+
+        let halfW = targetScale * 0.5;
+        let halfH = targetScale * 0.5;
+        let halfD = targetScale * 0.5;
+        let bottomGrounded = false;
+
+        if (template) {
+          const instance = template.clone(true);
+          instance.scale.setScalar(targetScale);
+          wrapper.add(instance);
+          if (typeof THREE.Box3 === "function") {
+            try {
+              const box = new THREE.Box3().setFromObject(wrapper);
+              const sz = new THREE.Vector3();
+              box.getSize(sz);
+              if (Number.isFinite(sz.x) && sz.x > 0) halfW = sz.x * 0.5;
+              if (Number.isFinite(sz.y) && sz.y > 0) halfH = sz.y * 0.5;
+              if (Number.isFinite(sz.z) && sz.z > 0) halfD = sz.z * 0.5;
+            } catch {}
+          }
+          bottomGrounded = true;
+        } else {
+          // Non-blocking fallback box while async GLB loads (or if URL fails)
+          const fallbackMesh = new THREE.Mesh(
+            createRoundedBoxGeometry(targetScale * 0.65, targetScale * 0.65, targetScale * 0.65, 0.06),
+            mat
+          );
+          fallbackMesh.position.y = targetScale * 0.325;
+          fallbackMesh.castShadow = true;
+          fallbackMesh.receiveShadow = true;
+          wrapper.add(fallbackMesh);
+          bottomGrounded = true;
+
+          if (cleanUrl && !this.glbFailedUrls.has(cleanUrl)) {
+            this.loadGlbModel(cleanUrl).then((loadedTpl) => {
+              if (loadedTpl && (!worldKey || this.activeKey === worldKey)) {
+                this.activeKey = "";
+              }
+            });
+          }
+        }
+
+        const baseX = o.x || 0;
+        const baseY = o.y ?? 0.0;
+        const baseZ = o.z || 0;
+        wrapper.position.set(baseX, baseY, baseZ);
+        wrapper.rotation.set(o.rx || 0, o.ry || 0, o.rz || 0);
+        if (o.inkOutline === true && template) {
+          applyInkOutline(wrapper);
+        }
+        this.dioramaGroup.add(wrapper);
+
+        this.customNodes.push({
+          mesh: wrapper,
+          baseMat: mat,
+          baseColor: baseColor.clone(),
+          baseX,
+          baseY,
+          baseZ,
+          halfW,
+          halfH,
+          halfD,
+          bottomGrounded,
+          baseRx: o.rx || 0,
+          baseRy: o.ry || 0,
+          baseRz: o.rz || 0,
+          kind: "glb_model",
+          enter: o.enter || "pop",
+          motion: o.motion || "none",
+          speed: o.speed || 2.5,
+          explodeY: o.explodeY || 0,
+          thermalGlow: Boolean(o.thermalGlow),
+          seed: idx * 0.9
+        });
+        return;
+      }
 
       if (o.kind === "vector_arrows") {
         const va = createVectorArrowsMesh(o.from, o.to, o.count || 3, o.color || "#ef4444", o.size || 0.14, o.speed || 1.8);
@@ -2859,15 +3205,30 @@ export class Maou3DStage {
   }
 
   computeActiveBounds(visual, hero, envType, shot) {
-    if (hero === "custom_stage" && (this.customNodes.length > 0 || this.customFlows.length > 0 || this.customVectors.length > 0)) {
+    const isPresetBoundHero =
+      hero === "bitcoin_bunker" ||
+      hero === "supersonic_jet" ||
+      hero === "stingray_pond" ||
+      hero === "rice_fish" ||
+      hero === "fan_blades" ||
+      hero === "ice_cream" ||
+      hero === "arowana_fish" ||
+      hero === "betta_fish" ||
+      hero === "ornamental_fish" ||
+      hero === "catfish";
+    if (!isPresetBoundHero && (this.customNodes.length > 0 || this.customFlows.length > 0 || this.customVectors.length > 0)) {
       let minX = Infinity, maxX = -Infinity;
       let minY = Infinity, maxY = -Infinity;
       let minZ = Infinity, maxZ = -Infinity;
       for (const n of this.customNodes) {
+        const yBot = n.bottomGrounded ? n.baseY : n.baseY - (n.halfH || 0.35);
+        const yTop = n.bottomGrounded
+          ? n.baseY + (n.halfH || 0.35) * 2 + Math.max(0, n.explodeY || 0)
+          : n.baseY + (n.halfH || 0.35) + Math.max(0, n.explodeY || 0);
         minX = Math.min(minX, n.baseX - (n.halfW || 0.4));
         maxX = Math.max(maxX, n.baseX + (n.halfW || 0.4));
-        minY = Math.min(minY, n.baseY - (n.halfH || 0.35));
-        maxY = Math.max(maxY, n.baseY + (n.halfH || 0.35) + Math.max(0, n.explodeY || 0));
+        minY = Math.min(minY, yBot);
+        maxY = Math.max(maxY, yTop);
         minZ = Math.min(minZ, n.baseZ - (n.halfD || 0.35));
         maxZ = Math.max(maxZ, n.baseZ + (n.halfD || 0.35));
       }

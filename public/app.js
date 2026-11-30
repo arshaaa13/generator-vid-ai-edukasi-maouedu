@@ -3074,8 +3074,8 @@ function drawProceduralEdutainmentScene(ctx, scene, t) {
 function drawMcRajaIblisPresenter(ctx, scene, tSec) {
   if (!toggleMcOverlay?.checked) return;
 
-  const W = canvas.width;
-  const H = canvas.height;
+  const W = 540;
+  const H = 960;
   const voice = getLiveVoiceEnergy();
   const hasAnimatedMcVideo = Boolean(mcAnimatedVideo && mcAnimatedVideo.readyState >= 2);
 
@@ -3245,7 +3245,7 @@ function drawMcRajaIblisPresenter(ctx, scene, tSec) {
 
 function drawSelamatStamp(ctx, scene, tSec) {
   if (scene.phase !== "CLIMAX" && !/selamat/i.test(scene.narration)) return;
-  const W = canvas.width;
+  const W = 540;
 
   ctx.save();
   ctx.translate(W / 2, 154);
@@ -3284,7 +3284,7 @@ function drawUntabiruSubtitles(ctx, scene) {
   const activeTokens = phrases[Math.min(activePhraseIndex, phrases.length - 1)] || [];
   if (!activeTokens.length) return;
 
-  const W = canvas.width;
+  const W = 540;
   const baseY = 825;
 
   ctx.save();
@@ -3420,7 +3420,7 @@ function drawBroadcastAnimeTitleCard(ctx, scene, sceneElapsedSec = 1) {
 }
 
 function drawTopVideoHeader(ctx, scene) {
-  const W = canvas.width;
+  const W = 540;
   ctx.save();
   const phaseColors = {
     HOOK: { bg: "#1d4ed8", text: "⚡ PRAKTEK MANUSIA" },
@@ -3458,7 +3458,7 @@ function drawTopVideoHeader(ctx, scene) {
 
 function draw3dCalloutBadge(ctx, scene) {
   if (!scene.componentLabel) return;
-  const W = canvas.width;
+  const W = 540;
   const tagText = `◆  ${scene.componentLabel.toUpperCase()}`;
   const isDanger = scene.phase === "TAPI";
   const isWin = scene.phase === "CLIMAX";
@@ -3495,7 +3495,7 @@ function drawDekodaHookCard(ctx, visual, tSec, sceneElapsedSec) {
   if (visual?.vsCard?.leftTitle && visual?.vsCard?.rightTitle) return;
   const hc = visual?.hookCard;
   if (!hc || !hc.title) return;
-  const W = canvas.width;
+  const W = 540;
   const cardW = 224;
   const cardH = hc.subtitle ? 56 : 38;
   const x = W - cardW - 18;
@@ -3582,7 +3582,7 @@ function drawMilestoneStampBanner(ctx, visual, scene, tSec, sceneElapsedSec) {
   if (!txt) return;
   if (scene.phase === "CLIMAX" && txt === "SELAMAT!") return;
 
-  const W = canvas.width;
+  const W = 540;
   const punch = sceneElapsedSec < 0.28 ? 1.25 - (sceneElapsedSec / 0.28) * 0.25 : 1 + Math.sin(tSec * 4) * 0.015;
 
   ctx.save();
@@ -3616,7 +3616,7 @@ function drawMilestoneStampBanner(ctx, visual, scene, tSec, sceneElapsedSec) {
 function drawMaouVersusCard(ctx, visual, tSec) {
   const vs = visual?.vsCard;
   if (!vs || !vs.leftTitle || !vs.rightTitle) return;
-  const W = canvas.width;
+  const W = 540;
   const cardW = 280;
   const cardH = 56;
   const x = W - cardW - 18;
@@ -3756,6 +3756,7 @@ function renderCompositeFrame({
   const mode = getSelectedRenderMode();
   let renderedPrimary = false;
   let renderedPureAnime2D = false;
+  let renderedStage3D = false;
 
   if (clip?.videoEl && clip.videoEl.readyState >= 2) {
     if ((clip.isVeoHero || clip.isComfyLora) && mode === "anime_mappa" && animeMappaReady && animeMappaEngine) {
@@ -3849,46 +3850,66 @@ function renderCompositeFrame({
       try {
         stage3d.renderFrame(scene, currentScript.topic || "", tSec, sceneElapsedSec);
         ctx.drawImage(stage3d.domElement, 0, 0, canvas.width, canvas.height);
-        drawScienceMeter(ctx, scene.visual?.meter, scene.phase, tSec);
-        if (scene.phase === "CLIMAX" || scene.visual?.fx?.includes("confetti")) {
-          drawCelebrationConfetti(ctx, canvas.width, tSec);
-        }
+        renderedStage3D = true;
         renderedPrimary = true;
       } catch (glErr) {
         console.warn("3D frame fallback to 2.5D:", glErr);
         stage3dReady = false;
       }
     }
-    if (!renderedPrimary) {
-      renderToonVideoFrame(ctx, canvas.width, canvas.height, scene, tSec, sceneElapsedSec);
-    }
   }
 
-  // Light bottom gradient only near subtitle zone so the anime / 3D stage stays crystal clear!
-  const subGrad = ctx.createLinearGradient(0, canvas.height - 175, 0, canvas.height);
-  subGrad.addColorStop(0, "rgba(9, 10, 15, 0)");
-  subGrad.addColorStop(1, "rgba(9, 10, 15, 0.62)");
-  ctx.fillStyle = subGrad;
-  ctx.fillRect(0, canvas.height - 175, canvas.width, 175);
-
   if (renderedPureAnime2D) {
+    // Light bottom gradient only near subtitle zone so the anime stage stays crystal clear!
+    const subGrad = ctx.createLinearGradient(0, canvas.height - 175, 0, canvas.height);
+    subGrad.addColorStop(0, "rgba(9, 10, 15, 0)");
+    subGrad.addColorStop(1, "rgba(9, 10, 15, 0.62)");
+    ctx.fillStyle = subGrad;
+    ctx.fillRect(0, canvas.height - 175, canvas.width, 175);
+
     // Sharp minimal broadcast anime typography (NO rounded mobile-app pills & hidden during Impact Frames!)
     const isImpactNow = Boolean(animeMappaEngine && animeMappaEngine.lastImpactMode > 0.5);
     if (!isImpactNow) {
       drawBroadcastAnimeTitleCard(ctx, scene, sceneElapsedSec);
     }
-  } else {
-    // Classic 3D @untabiru5 / @dekodaid educational cards + rounded pills untouched!
-    drawTopVideoHeader(ctx, scene);
-    draw3dCalloutBadge(ctx, scene);
-    drawDekodaHookCard(ctx, scene.visual, tSec, sceneElapsedSec);
-    drawBelajarInfoPills(ctx, scene.visual, scene.phase, tSec);
-    drawMilestoneStampBanner(ctx, scene.visual, scene, tSec, sceneElapsedSec);
-    drawMaouVersusCard(ctx, scene.visual, tSec);
-    drawMcRajaIblisPresenter(ctx, scene, tSec);
-    drawSelamatStamp(ctx, scene, tSec);
+    drawUntabiruSubtitles(ctx, scene);
+    return;
   }
+
+  // Wrap all 2D overlays (2.5D fallback, meter, confetti, gradient, header, cards, MC, subtitles)
+  // in logical 540x960 scale after WebGL / native video has been drawn 1:1.
+  ctx.save();
+  ctx.scale(canvas.width / 540, canvas.height / 960);
+
+  if (!renderedPrimary) {
+    renderToonVideoFrame(ctx, 540, 960, scene, tSec, sceneElapsedSec);
+  }
+  if (renderedStage3D) {
+    drawScienceMeter(ctx, scene.visual?.meter, scene.phase, tSec);
+    if (scene.phase === "CLIMAX" || scene.visual?.fx?.includes("confetti")) {
+      drawCelebrationConfetti(ctx, 540, tSec);
+    }
+  }
+
+  // Light bottom gradient only near subtitle zone so the 3D stage stays crystal clear!
+  const subGrad = ctx.createLinearGradient(0, 960 - 175, 0, 960);
+  subGrad.addColorStop(0, "rgba(9, 10, 15, 0)");
+  subGrad.addColorStop(1, "rgba(9, 10, 15, 0.62)");
+  ctx.fillStyle = subGrad;
+  ctx.fillRect(0, 960 - 175, 540, 175);
+
+  // Classic 3D @untabiru5 / @dekodaid educational cards + rounded pills
+  drawTopVideoHeader(ctx, scene);
+  draw3dCalloutBadge(ctx, scene);
+  drawDekodaHookCard(ctx, scene.visual, tSec, sceneElapsedSec);
+  drawBelajarInfoPills(ctx, scene.visual, scene.phase, tSec);
+  drawMilestoneStampBanner(ctx, scene.visual, scene, tSec, sceneElapsedSec);
+  drawMaouVersusCard(ctx, scene.visual, tSec);
+  drawMcRajaIblisPresenter(ctx, scene, tSec);
+  drawSelamatStamp(ctx, scene, tSec);
   drawUntabiruSubtitles(ctx, scene);
+
+  ctx.restore();
 }
 
 let isOfflineExporting = false;
@@ -3933,6 +3954,10 @@ async function exportFullVideo() {
   const safeName = (currentScript.topic || "maou_edu")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "_");
+  const prevCanvasW = canvas.width;
+  const prevCanvasH = canvas.height;
+  const prevStageW = stage3d?.width || prevCanvasW;
+  const prevStageH = stage3d?.height || prevCanvasH;
 
   try {
     const activeMode = getSelectedRenderMode();
@@ -3945,6 +3970,10 @@ async function exportFullVideo() {
       await animeMappaEngine.ensureAssetsReady(
         currentScript.scenes.map((s) => s.animeBlueprint).filter(Boolean)
       );
+    }
+    if (activeMode !== "anime_mappa" && stage3dReady && stage3d) {
+      exportProgressText.textContent = "1/3: Memastikan aset model 3D (.glb) siap & tercache...";
+      await stage3d.ensureAssetsReady(currentScript.scenes);
     }
 
     for (let i = 0; i < currentScript.scenes.length; i++) {
@@ -3968,6 +3997,11 @@ async function exportFullVideo() {
     isOfflineExporting = true;
     const prevAnimeW = animeMappaEngine?.width || 720;
     const prevAnimeH = animeMappaEngine?.height || 1280;
+    if (activeMode !== "anime_mappa" && targetW && targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+      if (stage3d) stage3d.resize(targetW, targetH);
+    }
     let mp4Result = { ok: false, fallbackRequired: true };
     try {
       if (activeMode === "anime_mappa" && animeMappaEngine && targetW && targetH) {
@@ -4114,6 +4148,16 @@ async function exportFullVideo() {
     alert("Gagal render video: " + e.message);
     return { downloaded: false, error: e.message };
   } finally {
+    if (canvas.width !== prevCanvasW || canvas.height !== prevCanvasH) {
+      canvas.width = prevCanvasW;
+      canvas.height = prevCanvasH;
+    }
+    if (stage3d && (stage3d.width !== prevStageW || stage3d.height !== prevStageH)) {
+      stage3d.resize(prevStageW, prevStageH);
+    }
+    if (currentScript?.scenes?.length) {
+      renderCompositeFrame({ sceneIndex: activeSceneIndex });
+    }
     isOfflineExporting = false;
     exportVideoBtn.disabled = false;
   }
