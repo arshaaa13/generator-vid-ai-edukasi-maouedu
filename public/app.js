@@ -12,7 +12,8 @@ import {
 } from "/anime-mappa-engine.js";
 import { exportDeterministicMp4Video } from "/video-engine/mp4-video-exporter.js";
 import { MaouPromptToVideoWorkflow } from "/video-engine/prompt-to-video-workflow.js";
-import { applyClientBaritoneDsp } from "/voice-dsp-client.js";
+import { applyClientBaritoneDsp, applyNeuralVoiceMasterDsp } from "/voice-dsp-client.js";
+import { synthesizeIndonesianNeuralPcm } from "/piper-neural-tts.js";
 
 const canvas = document.getElementById("videoCanvas");
 const ctx = canvas.getContext("2d");
@@ -156,6 +157,7 @@ function getLocalKeys() {
       : `free:${serverConfig.defaultFreePreset || "maou_overlord"}`;
   const voiceMode = savedVoiceMode || defaultVoiceMode;
   const isEl = voiceMode === "elevenlabs";
+  const isPiper = voiceMode.startsWith("piper_neural:");
   let trainedVoiceProfile = null;
   try {
     const rawProf = localStorage.getItem("maou_trained_voice_profile");
@@ -163,8 +165,10 @@ function getLocalKeys() {
   } catch {}
   return {
     voiceMode,
-    voiceProvider: isEl ? "elevenlabs" : "gemini_free",
-    voicePreset: isEl ? "maou_overlord" : voiceMode.replace(/^free:/, "") || "maou_overlord",
+    voiceProvider: isEl ? "elevenlabs" : isPiper ? "piper_neural" : "gemini_free",
+    voicePreset: isEl
+      ? "maou_overlord"
+      : voiceMode.replace(/^(?:free|piper_neural):/, "") || "maou_overlord",
     trainedVoiceProfile,
     elevenlabsVoiceId:
       localStorage.getItem("maou_el_voice") || serverConfig.elevenlabsVoiceId || "nPczCjzI2devNBz1zQrb",
@@ -390,7 +394,11 @@ function updateVoiceStatusUI(keysArg = null) {
   const dot = document.getElementById("voiceStatusDot");
   const lbl = document.getElementById("voiceStatusLabel");
   const trainBadge = document.getElementById("voiceTrainBadge");
-  if (keys.voiceProvider === "gemini_free") {
+  if (keys.voiceProvider === "piper_neural") {
+    if (dot) dot.classList.add("active-el");
+    if (lbl) lbl.textContent = "Suara Neural Indonesia (Bebas Kuota • Piper VITS)";
+    if (trainBadge) trainBadge.textContent = "Neural ID • Bebas Kuota";
+  } else if (keys.voiceProvider === "gemini_free") {
     const prof = keys.trainedVoiceProfile;
     const matchPct = prof?.estimatedMatchPct || (keys.voicePreset === "maou_overlord" ? 91 : 88);
     const vName = prof?.geminiVoiceName || (keys.voicePreset === "maou_chill" ? "Umbriel" : keys.voicePreset === "maou_intense" ? "Fenrir" : keys.voicePreset === "maou_narrator" ? "Charon" : "Algenib");
@@ -1273,7 +1281,12 @@ async function runAutonomousPromptBuild(promptText, autoPlayAfter = true) {
           let lastError = "";
           const curKeys = getLocalKeys();
           for (let i = 0; i < data.scenes.length; i++) {
-            const labelProvider = curKeys.voiceProvider === "elevenlabs" ? "ElevenLabs" : "Suara Gratis (~91%)";
+            const labelProvider =
+              curKeys.voiceProvider === "elevenlabs"
+                ? "ElevenLabs"
+                : curKeys.voiceProvider === "piper_neural"
+                  ? "Neural ID Gratis"
+                  : "Suara Gratis (~91%)";
             autoBuildVideoBtn.textContent = `🎙️ 6/7 ${labelProvider} ${i + 1}/${data.scenes.length}...`;
             const entry = await ensureSceneAudio(i);
             if (entry?.buffer) {
@@ -2287,45 +2300,22 @@ async function ensureSceneAudio(index) {
 
   const task = (async () => {
     const isFreeGemini = keys.voiceProvider === "gemini_free";
+    const isDirectPiper = keys.voiceProvider === "piper_neural";
     const st = document.getElementById(`audioStatus_${index}`);
-    if (st) st.textContent = isFreeGemini ? "⏳ Rekam suara gratis terlatih..." : "⏳ Rekam suara ElevenLabs...";
-
-    const requestedVoiceId = activeElevenlabsVoiceId || keys.elevenlabsVoiceId;
-    let data = {};
-    try {
-      const resp = await fetch("/api/tts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: scene.narration,
-          voiceProvider: keys.voiceProvider,
-          voicePreset: keys.voicePreset,
-          phase: scene.phase || "JADI",
-          customVoiceProfile: keys.trainedVoiceProfile || null,
-          voiceId: requestedVoiceId,
-          elevenlabsApiKey: keys.elevenlabsApiKey,
-          geminiApiKey: keys.geminiApiKey,
-          geminiTtsModel: keys.geminiTtsModel
-        })
-      });
-      data = await resp.json().catch(() => ({ elevenlabsError: `HTTP ${resp.status}` }));
-    } catch (e) {
-      data = { elevenlabsError: e.message || "Gagal terhubung ke endpoint TTS" };
-    }
-
     const lbl = document.getElementById("voiceStatusLabel");
     const dot = document.getElementById("voiceStatusDot");
 
-    if (data.provider === "gtts_baritone" && (Array.isArray(data.audioSegmentsBase64) ? data.audioSegmentsBase64.length : data.audioBase64)) {
+    const buildGttsBaritoneEntry = async (gttsPayload) => {
       const actx = getAudioContext();
       if (actx.state === "suspended") {
         try {
           await actx.resume();
-        } catch { }
+        } catch {}
       }
-      const segments = Array.isArray(data.audioSegmentsBase64) && data.audioSegmentsBase64.length
-        ? data.audioSegmentsBase64
-        : [data.audioBase64];
+      const segments =
+        Array.isArray(gttsPayload.audioSegmentsBase64) && gttsPayload.audioSegmentsBase64.length
+          ? gttsPayload.audioSegmentsBase64
+          : [gttsPayload.audioBase64];
       const decodedChunks = [];
       let totalSamples = 0;
       let sampleRate = actx.sampleRate || 24000;
@@ -2343,14 +2333,16 @@ async function ensureSceneAudio(index) {
         merged.set(ch, writeOffset);
         writeOffset += ch.length;
       }
-      const baritone = data.applyClientBaritoneDsp ? applyClientBaritoneDsp(merged, sampleRate, -3.6, 1.02) : merged;
+      const baritone = gttsPayload.applyClientBaritoneDsp
+        ? applyClientBaritoneDsp(merged, sampleRate, -3.6, 1.02)
+        : merged;
       const outBuf = actx.createBuffer(1, baritone.length, sampleRate);
       outBuf.getChannelData(0).set(baritone);
 
       const entry = {
         buffer: outBuf,
         provider: "gtts_baritone",
-        cached: Boolean(data.cached),
+        cached: Boolean(gttsPayload.cached),
         playbackRate: 1.0
       };
       sceneAudioBuffers.set(index, entry);
@@ -2361,9 +2353,137 @@ async function ensureSceneAudio(index) {
       if (dot) dot.classList.add("active-el");
       if (lbl) lbl.textContent = "Cadangan Bebas Kuota Aktif (Limit Gemini terlewati)";
       return entry;
+    };
+
+    const runPiperNeuralBackup = async (textToSpeak, isFallbackFromGemini = false) => {
+      if (st) st.textContent = "🧠 Menyiapkan Neural ID...";
+      const neural = await synthesizeIndonesianNeuralPcm({
+        text: textToSpeak,
+        presetId: keys.voicePreset || "maou_overlord",
+        phase: scene.phase || "JADI",
+        onProgress: ({ pct }) => {
+          if (st) st.textContent = `🧠 Unduh Neural ID (${pct}%)...`;
+          if (lbl) lbl.textContent = `Mengunduh Model Suara Neural ID (${pct}% • 1x saja)...`;
+        }
+      });
+      const mastered = applyNeuralVoiceMasterDsp(
+        neural.samples,
+        neural.sampleRate,
+        keys.voicePreset || "maou_overlord"
+      );
+      const actx = getAudioContext();
+      if (actx.state === "suspended") {
+        try {
+          await actx.resume();
+        } catch {}
+      }
+      const outBuf = actx.createBuffer(1, mastered.length, neural.sampleRate);
+      outBuf.getChannelData(0).set(mastered);
+
+      const entry = {
+        buffer: outBuf,
+        provider: "piper_neural",
+        cached: false,
+        playbackRate: 1.0
+      };
+      sceneAudioBuffers.set(index, entry);
+      if (st) {
+        st.textContent = "🧠 Neural ID (Bebas Kuota)";
+        st.classList.add("ready");
+      }
+      if (dot) dot.classList.add("active-el");
+      if (lbl) {
+        lbl.textContent = isFallbackFromGemini
+          ? "Cadangan Neural ID Aktif (Bebas Kuota • Piper VITS)"
+          : "Suara Neural Indonesia (Bebas Kuota • Piper VITS)";
+      }
+      return entry;
+    };
+
+    if (isDirectPiper) {
+      try {
+        return await runPiperNeuralBackup(scene.narration, false);
+      } catch (piperErr) {
+        console.warn("Direct Piper Neural gagal, fallback ke GTTS safety net:", piperErr);
+        try {
+          const gttsResp = await fetch("/api/tts", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              text: scene.narration,
+              voiceProvider: "gemini_free",
+              voicePreset: keys.voicePreset,
+              phase: scene.phase || "JADI",
+              forceGttsFallback: true
+            })
+          });
+          const gttsData = await gttsResp.json().catch(() => ({}));
+          if (gttsData.provider === "gtts_baritone" && (gttsData.audioSegmentsBase64?.length || gttsData.audioBase64)) {
+            return await buildGttsBaritoneEntry(gttsData);
+          }
+        } catch {}
+      }
     }
 
-    if ((data.provider === "gemini_free" || data.provider === "elevenlabs") && data.audioBase64) {
+    if (st) st.textContent = isFreeGemini ? "⏳ Rekam suara gratis terlatih..." : "⏳ Rekam suara ElevenLabs...";
+
+    const requestedVoiceId = activeElevenlabsVoiceId || keys.elevenlabsVoiceId;
+    let data = {};
+    try {
+      const resp = await fetch("/api/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: scene.narration,
+          voiceProvider: keys.voiceProvider,
+          voicePreset: keys.voicePreset,
+          phase: scene.phase || "JADI",
+          customVoiceProfile: keys.trainedVoiceProfile || null,
+          voiceId: requestedVoiceId,
+          elevenlabsApiKey: keys.elevenlabsApiKey,
+          geminiApiKey: keys.geminiApiKey,
+          geminiTtsModel: keys.geminiTtsModel,
+          preferClientNeuralBackup: isFreeGemini
+        })
+      });
+      data = await resp.json().catch(() => ({ elevenlabsError: `HTTP ${resp.status}` }));
+    } catch (e) {
+      data = { elevenlabsError: e.message || "Gagal terhubung ke endpoint TTS" };
+    }
+
+    if (data.provider === "piper_neural_backup") {
+      try {
+        return await runPiperNeuralBackup(data.text || scene.narration, true);
+      } catch (piperErr) {
+        console.warn("Piper Neural backup gagal, beralih ke GTTS safety net:", piperErr);
+        try {
+          const fallbackResp = await fetch("/api/tts", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              text: scene.narration,
+              voiceProvider: "gemini_free",
+              voicePreset: keys.voicePreset,
+              phase: scene.phase || "JADI",
+              forceGttsFallback: true
+            })
+          });
+          const fallbackData = await fallbackResp.json().catch(() => ({}));
+          if (
+            fallbackData.provider === "gtts_baritone" &&
+            (fallbackData.audioSegmentsBase64?.length || fallbackData.audioBase64)
+          ) {
+            return await buildGttsBaritoneEntry(fallbackData);
+          }
+        } catch {}
+      }
+    }
+
+    if (data.provider === "gtts_baritone" && (Array.isArray(data.audioSegmentsBase64) ? data.audioSegmentsBase64.length : data.audioBase64)) {
+      return await buildGttsBaritoneEntry(data);
+    }
+
+    if ((data.provider === "gemini_free" || data.provider === "azure_neural" || data.provider === "elevenlabs") && data.audioBase64) {
       const actx = getAudioContext();
       if (actx.state === "suspended") {
         try {
@@ -2386,6 +2506,8 @@ async function ensureSceneAudio(index) {
         if (data.provider === "gemini_free") {
           const pct = data.estimatedMatchPct || 91;
           st.textContent = `✅ Gratis ~${pct}% (${data.voiceName || "Algenib"} + DSP)`;
+        } else if (data.provider === "azure_neural") {
+          st.textContent = `✅ Neural ID (${data.voiceName || "ArdiNeural"})`;
         } else {
           st.textContent = data.voiceFallbackNote
             ? `✅ ElevenLabs Deep Male (${data.voiceId})`
@@ -2398,7 +2520,9 @@ async function ensureSceneAudio(index) {
         lbl.textContent =
           data.provider === "gemini_free"
             ? `Suara Gratis Terlatih (~${data.estimatedMatchPct || 91}% • ${data.voiceName || "Algenib"})`
-            : `ElevenLabs Active (${data.voiceId})`;
+            : data.provider === "azure_neural"
+              ? `Cadangan Neural ID Aktif (${data.voiceName || "ArdiNeural"})`
+              : `ElevenLabs Active (${data.voiceId})`;
       }
       return entry;
     }
@@ -4020,7 +4144,7 @@ async function initStudio() {
     const trainerBox = document.getElementById("voiceTrainerBox");
     if (voiceModeEl) voiceModeEl.value = keys.voiceMode;
     if (elSection) elSection.classList.toggle("hidden", keys.voiceProvider !== "elevenlabs");
-    if (trainerBox) trainerBox.classList.toggle("hidden", keys.voiceProvider === "elevenlabs");
+    if (trainerBox) trainerBox.classList.toggle("hidden", keys.voiceProvider !== "gemini_free");
 
     const voiceInputEl = document.getElementById("elevenlabsVoiceIdInput");
     const voicePresetEl = document.getElementById("elevenlabsVoicePreset");
@@ -4312,8 +4436,9 @@ const voiceModeSelect = document.getElementById("voiceModeSelect");
 if (voiceModeSelect) {
   voiceModeSelect.addEventListener("change", () => {
     const isEl = voiceModeSelect.value === "elevenlabs";
+    const isFree = voiceModeSelect.value.startsWith("free:");
     document.getElementById("elevenlabsVoiceSection")?.classList.toggle("hidden", !isEl);
-    document.getElementById("voiceTrainerBox")?.classList.toggle("hidden", isEl);
+    document.getElementById("voiceTrainerBox")?.classList.toggle("hidden", !isFree);
   });
 }
 

@@ -17,7 +17,9 @@ export async function POST(request) {
       phase: body?.phase || "JADI",
       geminiApiKey: body?.geminiApiKey || "",
       geminiTtsModel: body?.geminiTtsModel || "",
-      customVoiceProfile: body?.customVoiceProfile || null
+      customVoiceProfile: body?.customVoiceProfile || null,
+      preferClientNeuralBackup: Boolean(body?.preferClientNeuralBackup),
+      forceGttsFallback: Boolean(body?.forceGttsFallback)
     });
 
     return Response.json(result);

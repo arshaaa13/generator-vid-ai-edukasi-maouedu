@@ -471,7 +471,9 @@ const server = http.createServer(async (req, res) => {
         phase: body.phase || "JADI",
         geminiApiKey: body.geminiApiKey || "",
         geminiTtsModel: body.geminiTtsModel || "",
-        customVoiceProfile: body.customVoiceProfile || null
+        customVoiceProfile: body.customVoiceProfile || null,
+        preferClientNeuralBackup: Boolean(body.preferClientNeuralBackup),
+        forceGttsFallback: Boolean(body.forceGttsFallback)
       });
       return sendJson(res, 200, result);
     }

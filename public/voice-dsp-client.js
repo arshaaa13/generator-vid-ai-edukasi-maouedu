@@ -151,3 +151,44 @@ export function applyClientBaritoneDsp(samples, sampleRate = 24000, pitchSemiton
   }
   return s;
 }
+
+/**
+ * Clean Broadcast Studio Mastering for Indonesian Neural VITS TTS (id_ID-news_tts-medium, 22.05kHz).
+ * Applies natural baritone depth + warm chest EQ + crisp presence + -15.5 dBFS broadcast loudness leveling.
+ */
+export function applyNeuralVoiceMasterDsp(samples, sampleRate = 22050, presetId = "maou_overlord") {
+  if (!samples || samples.length < 256) return samples;
+  const pitchSemitones =
+    presetId === "maou_narrator"
+      ? -4.6
+      : presetId === "maou_overlord"
+        ? -4.4
+        : presetId === "maou_intense"
+          ? -3.9
+          : -3.7;
+  const speakingRate = presetId === "maou_intense" ? 1.03 : 1.0;
+
+  const pitchFactor = Math.pow(2, pitchSemitones / 12);
+  const stretchRate = speakingRate / pitchFactor;
+
+  let s = wsolaStretch(samples, stretchRate, sampleRate);
+  s = resampleFloat32(s, pitchFactor);
+  s = applyBiquadFloat32(s, lowShelf(sampleRate, 135, 4.6, 0.72));
+  s = applyBiquadFloat32(s, peakingEq(sampleRate, 430, -2.2, 1.1));
+  s = applyBiquadFloat32(s, peakingEq(sampleRate, 2700, 2.4, 1.0));
+
+  let sumSq = 0;
+  for (let i = 0; i < s.length; i++) sumSq += s[i] * s[i];
+  const rms = Math.sqrt(sumSq / Math.max(1, s.length)) || 1e-4;
+  const gain = Math.min(5.0, Math.pow(10, -15.5 / 20) / rms);
+  const ceiling = 0.9;
+  for (let i = 0; i < s.length; i++) {
+    let v = s[i] * gain;
+    if (Math.abs(v) > ceiling) {
+      const sign = v < 0 ? -1 : 1;
+      v = sign * (ceiling + Math.tanh((Math.abs(v) - ceiling) * 2.8) * (0.98 - ceiling));
+    }
+    s[i] = v;
+  }
+  return s;
+}
