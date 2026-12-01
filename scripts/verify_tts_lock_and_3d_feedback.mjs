@@ -432,10 +432,10 @@ run();
       );
       await sleep(300);
 
-      // Verify all 4 scenes in UI audioStatus show unified locked Baritone after Scene 3 fallback triggered re-synthesis!
+      // Verify all 4 scenes in UI audioStatus show unified locked Neural ID (ArdiNeural) after Scene 3 neural fallback triggered re-synthesis!
       const statuses = [0, 1, 2, 3].map((i) => document.getElementById("audioStatus_" + i)?.textContent || "");
       report.checks.sceneAudioStatuses = statuses;
-      report.checks.all4ScenesUnifiedAfterMidVideoFallback = statuses.every((s) => s.includes("Baritone -5.6st"));
+      report.checks.all4ScenesUnifiedAfterMidVideoFallback = statuses.every((s) => s.includes("ArdiNeural"));
 
       report.ok = Boolean(
         report.checks.autoSelected3dTab &&
@@ -553,17 +553,16 @@ run();
         forceGttsFallback: body.forceGttsFallback
       });
 
-      // Simulate Scene 1 & Scene 2 succeeding with Gemini, then Scene 3 hitting 429 emergency fallback to gtts_baritone!
-      if (body.forceGttsFallback || body.lockedProvider === "gtts_baritone" || callIdx >= 2) {
+      // Simulate Scene 1 & Scene 2 succeeding with Gemini, then Scene 3 falling back to Azure Neural (NOT robotic gtts_baritone!)
+      if (body.lockedProvider === "azure_neural" || callIdx >= 2) {
         res.writeHead(200, { "Content-Type": "application/json" });
         return res.end(JSON.stringify({
           ok: true,
-          provider: "gtts_baritone",
-          model: "translate_tts+client_wsola_dsp",
+          provider: "azure_neural",
+          voiceName: "ArdiNeural",
+          model: "id-ID-ArdiNeural",
           audioBase64: TEST_WAV_B64,
-          audioSegmentsBase64: [TEST_WAV_B64],
           mimeType: "audio/wav",
-          applyClientBaritoneDsp: true,
           cached: false
         }));
       }
@@ -656,9 +655,9 @@ run();
     assert.equal(serverTelemetry.ttsCalls[1].disableModelRotation, true, "Must disable round-robin rotation per scene");
     const gap01 = serverTelemetry.ttsCalls[1].ts - serverTelemetry.ttsCalls[0].ts;
     assert.ok(gap01 >= 850, `Expected safe pacing delay >= 850ms between TTS requests, got ${gap01}ms`);
-    assert.equal(serverTelemetry.ttsCalls[3].lockedProvider, "gtts_baritone", "Scene 4 must lock fallback provider");
-    assert.equal(serverTelemetry.ttsCalls[4].lockedProvider, "gtts_baritone", "Re-synth Scene 1 must use locked fallback provider");
-    assert.equal(serverTelemetry.ttsCalls[5].lockedProvider, "gtts_baritone", "Re-synth Scene 2 must use locked fallback provider");
+    assert.equal(serverTelemetry.ttsCalls[3].lockedProvider, "azure_neural", "Scene 4 must lock neural fallback provider");
+    assert.equal(serverTelemetry.ttsCalls[4].lockedProvider, "azure_neural", "Re-synth Scene 1 must use locked neural fallback provider");
+    assert.equal(serverTelemetry.ttsCalls[5].lockedProvider, "azure_neural", "Re-synth Scene 2 must use locked neural fallback provider");
 
     console.log(JSON.stringify({
       s3dOk: s3dReport.ok,

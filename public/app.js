@@ -196,6 +196,7 @@ function getLocalKeys() {
   const voiceMode = savedVoiceMode || defaultVoiceMode;
   const isEl = voiceMode === "elevenlabs";
   const isPiper = voiceMode.startsWith("piper_neural:");
+  const isExplicitGtts = voiceMode === "gtts_baritone" || voiceMode.startsWith("gtts_baritone:");
   let trainedVoiceProfile = null;
   try {
     const rawProf = localStorage.getItem("maou_trained_voice_profile");
@@ -203,10 +204,17 @@ function getLocalKeys() {
   } catch {}
   return {
     voiceMode,
-    voiceProvider: isEl ? "elevenlabs" : isPiper ? "piper_neural" : "gemini_free",
+    voiceProvider: isEl
+      ? "elevenlabs"
+      : isPiper
+        ? "piper_neural"
+        : isExplicitGtts
+          ? "gtts_baritone"
+          : "gemini_free",
+    allowOfflineGtts: isExplicitGtts,
     voicePreset: isEl
       ? "maou_overlord"
-      : voiceMode.replace(/^(?:free|piper_neural):/, "") || "maou_overlord",
+      : voiceMode.replace(/^(?:free|piper_neural|gtts_baritone):/, "") || "maou_overlord",
     trainedVoiceProfile,
     elevenlabsVoiceId:
       localStorage.getItem("maou_el_voice") || serverConfig.elevenlabsVoiceId || "nPczCjzI2devNBz1zQrb",
@@ -436,6 +444,10 @@ function updateVoiceStatusUI(keysArg = null) {
     if (dot) dot.classList.add("active-el");
     if (lbl) lbl.textContent = "Suara Neural Indonesia (Bebas Kuota • Piper VITS)";
     if (trainBadge) trainBadge.textContent = "Neural ID • Bebas Kuota";
+  } else if (keys.voiceProvider === "gtts_baritone") {
+    if (dot) dot.classList.add("active-el");
+    if (lbl) lbl.textContent = "Mode Darurat/Offline Baritone (gTTS Manual)";
+    if (trainBadge) trainBadge.textContent = "Darurat gTTS Manual";
   } else if (keys.voiceProvider === "gemini_free") {
     const prof = keys.trainedVoiceProfile;
     const matchPct = prof?.estimatedMatchPct || (keys.voicePreset === "maou_overlord" ? 91 : 88);
@@ -2621,6 +2633,11 @@ function getLockedVideoVoiceSignature() {
 
 function applyVideoVoiceLockFromEntry(entry) {
   if (!entry?.provider) return;
+  const keys = getLocalKeys();
+  // STRICT GUARD: Never silently lock a full video to robotic gtts_baritone unless user explicitly selected offline/emergency mode!
+  if (entry.provider === "gtts_baritone" && !keys.allowOfflineGtts) {
+    return;
+  }
   lockedVideoVoiceSession.provider = entry.provider;
   if (entry.provider === "gemini_free") {
     lockedVideoVoiceSession.geminiModel = entry.model || lockedVideoVoiceSession.geminiModel || "";
@@ -2646,13 +2663,16 @@ async function ensureSceneAudio(index, { forceRefresh = false } = {}) {
   const scene = currentScript?.scenes?.[index];
   if (!scene) return null;
   const keys = getLocalKeys();
-  const effectiveProvider = lockedVideoVoiceSession.provider || keys.voiceProvider;
+  const effectiveProvider =
+    (lockedVideoVoiceSession.provider === "gtts_baritone" && !keys.allowOfflineGtts
+      ? ""
+      : lockedVideoVoiceSession.provider) || keys.voiceProvider;
   const effectiveGeminiModel =
     lockedVideoVoiceSession.geminiModel ||
     (keys.geminiTtsModel && keys.geminiTtsModel !== "auto" ? keys.geminiTtsModel : "");
   const effectiveElVoice =
     lockedVideoVoiceSession.elevenlabsVoiceId || activeElevenlabsVoiceId || keys.elevenlabsVoiceId;
-  const dedupeKey = `${index}::${scene.narration}::${effectiveProvider}::${keys.voicePreset}::${effectiveGeminiModel || "auto"}::${effectiveElVoice}`;
+  const dedupeKey = `${index}::${scene.narration}::${effectiveProvider}::${keys.voicePreset}::${effectiveGeminiModel || "auto"}::${effectiveElVoice}::${keys.allowOfflineGtts ? "gtts_on" : "gtts_off"}`;
   if (pendingAudioPromises.has(dedupeKey)) {
     return await pendingAudioPromises.get(dedupeKey);
   }
@@ -2660,12 +2680,16 @@ async function ensureSceneAudio(index, { forceRefresh = false } = {}) {
   const task = (async () => {
     const isFreeGemini = effectiveProvider === "gemini_free";
     const isDirectPiper = effectiveProvider === "piper_neural";
-    const isLockedGtts = effectiveProvider === "gtts_baritone";
+    const isExplicitGtts = effectiveProvider === "gtts_baritone" && Boolean(keys.allowOfflineGtts);
     const st = document.getElementById(`audioStatus_${index}`);
     const lbl = document.getElementById("voiceStatusLabel");
     const dot = document.getElementById("voiceStatusDot");
 
     const buildGttsBaritoneEntry = async (gttsPayload) => {
+      if (!keys.allowOfflineGtts) {
+        console.warn("Menolak fallback otomatis gtts_baritone karena mode darurat/offline tidak diaktifkan user.");
+        return null;
+      }
       const actx = getAudioContext();
       if (actx.state === "suspended") {
         try {
@@ -2710,11 +2734,11 @@ async function ensureSceneAudio(index, { forceRefresh = false } = {}) {
       applyVideoVoiceLockFromEntry(entry);
       sceneAudioBuffers.set(index, entry);
       if (st) {
-        st.textContent = "⚡ Bebas Kuota (Baritone -5.6st)";
+        st.textContent = "⚠️ Darurat Offline (Baritone -5.6st)";
         st.classList.add("ready");
       }
       if (dot) dot.classList.add("active-el");
-      if (lbl) lbl.textContent = "Cadangan Baritone Terkunci (Seragam 1 Video)";
+      if (lbl) lbl.textContent = "Mode Darurat/Offline Baritone (Dipilih Manual)";
       return entry;
     };
 
@@ -2768,32 +2792,21 @@ async function ensureSceneAudio(index, { forceRefresh = false } = {}) {
 
     if (isDirectPiper) {
       try {
-        return await runPiperNeuralBackup(scene.narration, lockedVideoVoiceSession.provider === "piper_neural" && keys.voiceProvider !== "piper_neural");
+        return await runPiperNeuralBackup(
+          scene.narration,
+          lockedVideoVoiceSession.provider === "piper_neural" && keys.voiceProvider !== "piper_neural"
+        );
       } catch (piperErr) {
-        console.warn("Direct Piper Neural gagal, fallback ke GTTS safety net:", piperErr);
-        try {
-          const gttsResp = await fetch("/api/tts", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              text: scene.narration,
-              voiceProvider: "gemini_free",
-              voicePreset: keys.voicePreset,
-              phase: scene.phase || "JADI",
-              forceGttsFallback: true,
-              lockedProvider: "gtts_baritone",
-              disableModelRotation: true
-            })
-          });
-          const gttsData = await gttsResp.json().catch(() => ({}));
-          if (gttsData.provider === "gtts_baritone" && (gttsData.audioSegmentsBase64?.length || gttsData.audioBase64)) {
-            return await buildGttsBaritoneEntry(gttsData);
-          }
-        } catch {}
+        console.warn("Direct Piper Neural gagal:", piperErr);
+        if (st) {
+          st.textContent = `⚠️ Neural ID gagal: ${String(piperErr?.message || "cek koneksi").slice(0, 52)}`;
+          st.classList.remove("ready");
+        }
+        return null;
       }
     }
 
-    if (isLockedGtts) {
+    if (isExplicitGtts) {
       try {
         const gttsResp = await fetch("/api/tts", {
           method: "POST",
@@ -2804,6 +2817,7 @@ async function ensureSceneAudio(index, { forceRefresh = false } = {}) {
             voicePreset: keys.voicePreset,
             phase: scene.phase || "JADI",
             forceGttsFallback: true,
+            allowGttsFallback: true,
             lockedProvider: "gtts_baritone",
             disableModelRotation: true
           })
@@ -2815,65 +2829,76 @@ async function ensureSceneAudio(index, { forceRefresh = false } = {}) {
       } catch {}
     }
 
-    if (st) st.textContent = isFreeGemini ? "⏳ Rekam suara gratis terlatih..." : "⏳ Rekam suara ElevenLabs...";
+    if (st) st.textContent = isFreeGemini ? "⏳ Rekam suara ~91% ElevenLabs (Algenib + DSP)..." : "⏳ Rekam suara ElevenLabs...";
 
     const requestedVoiceId = effectiveElVoice;
+    const maxGeminiAttempts = isFreeGemini ? 3 : 1;
     let data = {};
-    try {
-      const resp = await fetch("/api/tts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: scene.narration,
-          voiceProvider: effectiveProvider === "elevenlabs" ? "elevenlabs" : "gemini_free",
-          voicePreset: keys.voicePreset,
-          phase: scene.phase || "JADI",
-          customVoiceProfile: keys.trainedVoiceProfile || null,
-          voiceId: requestedVoiceId,
-          elevenlabsApiKey: keys.elevenlabsApiKey,
-          geminiApiKey: keys.geminiApiKey,
-          geminiTtsModel: effectiveGeminiModel,
-          lockedProvider: lockedVideoVoiceSession.provider || "",
-          disableModelRotation: true,
-          preferClientNeuralBackup: isFreeGemini
-        })
-      });
-      data = await resp.json().catch(() => ({ elevenlabsError: `HTTP ${resp.status}` }));
-    } catch (e) {
-      data = { elevenlabsError: e.message || "Gagal terhubung ke endpoint TTS" };
+    for (let ttsAttempt = 0; ttsAttempt < maxGeminiAttempts; ttsAttempt++) {
+      try {
+        const resp = await fetch("/api/tts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text: scene.narration,
+            voiceProvider: effectiveProvider === "elevenlabs" ? "elevenlabs" : "gemini_free",
+            voicePreset: keys.voicePreset || "maou_overlord",
+            phase: scene.phase || "JADI",
+            customVoiceProfile: keys.trainedVoiceProfile || null,
+            voiceId: requestedVoiceId,
+            elevenlabsApiKey: keys.elevenlabsApiKey,
+            geminiApiKey: keys.geminiApiKey,
+            geminiTtsModel: effectiveGeminiModel,
+            lockedProvider:
+              lockedVideoVoiceSession.provider === "gtts_baritone" && !keys.allowOfflineGtts
+                ? ""
+                : lockedVideoVoiceSession.provider || "",
+            disableModelRotation: true,
+            allowGttsFallback: Boolean(keys.allowOfflineGtts),
+            // Keep priority strictly on 91% ElevenLabs Gemini voice during retries; only consider Piper Neural on final attempt if Gemini daily quota is truly gone
+            preferClientNeuralBackup: isFreeGemini && ttsAttempt === maxGeminiAttempts - 1 && !lockedVideoVoiceSession.provider
+          })
+        });
+        data = await resp.json().catch(() => ({ elevenlabsError: `HTTP ${resp.status}`, retryable: resp.status === 429 || resp.status >= 500 }));
+      } catch (e) {
+        data = { elevenlabsError: e.message || "Gagal terhubung ke endpoint TTS", retryable: true };
+      }
+
+      const gotAudio =
+        (data.provider === "gemini_free" || data.provider === "azure_neural" || data.provider === "elevenlabs") &&
+        Boolean(data.audioBase64);
+      if (gotAudio || data.provider === "piper_neural_backup") break;
+      if (data.provider === "gtts_baritone" && keys.allowOfflineGtts) break;
+
+      const shouldRetry =
+        isFreeGemini &&
+        ttsAttempt < maxGeminiAttempts - 1 &&
+        (data.retryable || data.provider === "gemini-tts-rate-limit" || data.status === 429 || /429|rate.?limit|quota|timeout/i.test(String(data.elevenlabsError || data.error || "")));
+      if (!shouldRetry) break;
+
+      const backoffMs = Math.min(5500, Math.max(1200, (Number(data.retryAfterMs) || 1800) * (ttsAttempt + 1)));
+      if (st) st.textContent = `⏳ Rate-limit sementara, coba ulang suara ~91% (${ttsAttempt + 2}/${maxGeminiAttempts})...`;
+      await new Promise((r) => setTimeout(r, backoffMs));
     }
 
     if (data.provider === "piper_neural_backup") {
       try {
         return await runPiperNeuralBackup(data.text || scene.narration, true);
       } catch (piperErr) {
-        console.warn("Piper Neural backup gagal, beralih ke GTTS safety net:", piperErr);
-        try {
-          const fallbackResp = await fetch("/api/tts", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              text: scene.narration,
-              voiceProvider: "gemini_free",
-              voicePreset: keys.voicePreset,
-              phase: scene.phase || "JADI",
-              forceGttsFallback: true,
-              lockedProvider: "gtts_baritone",
-              disableModelRotation: true
-            })
-          });
-          const fallbackData = await fallbackResp.json().catch(() => ({}));
-          if (
-            fallbackData.provider === "gtts_baritone" &&
-            (fallbackData.audioSegmentsBase64?.length || fallbackData.audioBase64)
-          ) {
-            return await buildGttsBaritoneEntry(fallbackData);
-          }
-        } catch {}
+        console.warn("Piper Neural backup gagal (gtts_baritone tetap nonaktif kecuali mode darurat dipilih manual):", piperErr);
+        if (st) {
+          st.textContent = `⚠️ Suara 91% sedang limit & Neural ID gagal — coba ulang sebentar lagi`;
+          st.classList.remove("ready");
+        }
+        return null;
       }
     }
 
-    if (data.provider === "gtts_baritone" && (Array.isArray(data.audioSegmentsBase64) ? data.audioSegmentsBase64.length : data.audioBase64)) {
+    if (
+      keys.allowOfflineGtts &&
+      data.provider === "gtts_baritone" &&
+      (Array.isArray(data.audioSegmentsBase64) ? data.audioSegmentsBase64.length : data.audioBase64)
+    ) {
       return await buildGttsBaritoneEntry(data);
     }
 
@@ -3015,30 +3040,42 @@ async function ensureAllScenesConsistentAudio({
     }
   }
 
-  // Uniformity reconciliation: if a mid-video fallback switched provider/model, re-synthesize mismatched scenes
+  // Uniformity & recovery pass:
+  // 1) Retry any scene that missed due to transient rate limit while keeping the locked 91% ElevenLabs voice.
+  // 2) Re-synthesize mismatched neural scenes (NEVER silently downgrade 91% Gemini scenes into robotic gtts_baritone!).
   for (let pass = 0; pass < 2; pass++) {
+    if (lockedVideoVoiceSession.provider === "gtts_baritone" && !curKeys.allowOfflineGtts) {
+      lockedVideoVoiceSession.provider = "";
+      break;
+    }
     const lockedSig = getLockedVideoVoiceSignature();
-    if (!lockedSig) break;
-    const mismatched = [];
+    const toFix = [];
     for (let i = 0; i < scenes.length; i++) {
       const b = sceneAudioBuffers.get(i);
-      if (b?.buffer && getAudioEntryVoiceSignature(b) !== lockedSig) {
-        mismatched.push(i);
+      if (!b?.buffer) {
+        toFix.push({ idx: i, forceRefresh: false });
+      } else if (lockedSig && getAudioEntryVoiceSignature(b) !== lockedSig) {
+        toFix.push({ idx: i, forceRefresh: true });
       }
     }
-    if (!mismatched.length) break;
-    reconciled = true;
-    for (let k = 0; k < mismatched.length; k++) {
-      const idx = mismatched[k];
+    if (!toFix.length) break;
+    if (toFix.some((item) => item.forceRefresh)) reconciled = true;
+    for (let k = 0; k < toFix.length; k++) {
+      const { idx, forceRefresh } = toFix[k];
       onStatus?.(
         idx,
         scenes.length,
-        `🔄 Menyeragamkan suara Scene ${idx + 1}/${scenes.length} agar konsisten 1 video...`
+        forceRefresh
+          ? `🔄 Menyeragamkan suara Scene ${idx + 1}/${scenes.length} agar konsisten 1 video...`
+          : `🔁 Mengulang suara ~91% ElevenLabs Scene ${idx + 1}/${scenes.length}...`
       );
-      await ensureSceneAudio(idx, { forceRefresh: true });
+      if (!forceRefresh && interRequestDelayMs > 0) {
+        await new Promise((r) => setTimeout(r, Math.max(interRequestDelayMs, 1200)));
+      }
+      await ensureSceneAudio(idx, { forceRefresh });
       if (
         lockedVideoVoiceSession.provider !== "piper_neural" &&
-        k < mismatched.length - 1 &&
+        k < toFix.length - 1 &&
         interRequestDelayMs > 0
       ) {
         await new Promise((r) => setTimeout(r, interRequestDelayMs));

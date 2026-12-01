@@ -3216,13 +3216,16 @@ export class Maou3DStage {
       }
 
       const waterYCenter = isPond ? 0.25 : th / 2;
+      const waterH = isPond ? 0.4 : th - 0.1;
+      const waterW = tw - 0.06;
+      const waterD = td - 0.06;
       const waterMat = new THREE.MeshPhysicalMaterial({
         color: 0x38bdf8,
         transparent: true,
         opacity: 0.38,
         roughness: 0.08
       });
-      const water = new THREE.Mesh(new THREE.BoxGeometry(tw - 0.06, isPond ? 0.4 : th - 0.1, td - 0.06), waterMat);
+      const water = new THREE.Mesh(new THREE.BoxGeometry(waterW, waterH, waterD), waterMat);
       water.position.y = waterYCenter;
       tankGroup.add(water);
       this.dioramaParts.waterMat = waterMat;
@@ -3235,6 +3238,17 @@ export class Maou3DStage {
       tankGroup.add(edges);
 
       const floorY = 0.04;
+      const waterBounds = {
+        minX: -waterW / 2,
+        maxX: waterW / 2,
+        minY: Math.max(floorY + 0.08, waterYCenter - waterH / 2 + 0.06),
+        maxY: waterYCenter + waterH / 2 - 0.08,
+        minZ: -waterD / 2,
+        maxZ: waterD / 2,
+        centerY: waterYCenter
+      };
+      this.dioramaParts.waterBounds = waterBounds;
+
       const floor = new THREE.Mesh(
         new THREE.BoxGeometry(tw - 0.04, 0.04, td - 0.04),
         new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.9 })
@@ -3274,12 +3288,25 @@ export class Maou3DStage {
       for (let i = 0; i < count; i++) {
         const fc = isCupang ? (i === 0 ? "#2563eb" : "#e11d48") : visual.accentColor || "#ef4444";
         const f = createFishMesh(isCupang ? "betta" : "arowana", fc, this.arowanaTex);
-        f.group.scale.setScalar(isCupang ? 0.9 : 0.76);
-        f.group.position.set((i - 1) * 0.4, waterYCenter + (i % 2) * 0.12, 0);
+        const fScale = isCupang ? 0.82 : 0.68;
+        f.group.scale.setScalar(fScale);
+        const initY = Math.max(
+          waterBounds.minY + 0.06,
+          Math.min(waterBounds.maxY - 0.06, waterYCenter + ((i % 2) * 2 - 1) * 0.08)
+        );
+        f.group.position.set(((i - (count - 1) / 2) / Math.max(1, count)) * (waterW * 0.45), initY, 0);
         tankGroup.add(f.group);
         f.shadowDisc.position.set(f.group.position.x, floorY + 0.026, f.group.position.z);
         tankGroup.add(f.shadowDisc);
-        fishes.push({ ...f, seed: i * 1.9, waterYCenter, floorY });
+        fishes.push({
+          ...f,
+          seed: i * 1.9 + 0.4,
+          waterYCenter,
+          floorY,
+          waterBounds,
+          halfLen: (isCupang ? 0.34 : 0.46) * fScale,
+          halfH: (isCupang ? 0.16 : 0.11) * fScale
+        });
       }
       this.dioramaParts.fishes = fishes;
       this.dioramaParts.isCupang = isCupang;
@@ -3535,7 +3562,40 @@ export class Maou3DStage {
   // 5B. GEMINI COMPOSITE 3D PREFAB, GLB ASSET & ROUNDED BEVEL OBJECT COMPILER
   // ============================================================================
   buildGeminiCustomObjects(objects = [], worldKey = "") {
-    objects.slice(0, 12).forEach((o, idx) => {
+    const sliced = objects.slice(0, 12);
+    const FISH_OBJ_RE = /fish|ikan|arwana|arowana|betta|cupang|barramundi|koi|lele|catfish|nila|gurame|udang|shrimp|stingray|pari/i;
+
+    // Pre-collect any glass_tank water volumes in this scene so fish/aquatic models stay strictly horizontal & inside water!
+    const sceneTanks = [];
+    for (const o of sliced) {
+      if (o?.kind === "glass_tank") {
+        const w = o.w || 1.5;
+        const h = o.h || 0.9;
+        const d = o.d || 0.85;
+        const tx = o.x || 0;
+        const ty = o.y ?? 0.45;
+        const tz = o.z || 0;
+        const liqH = h * (o.waterLevel || 0.72);
+        const liqCenterY = ty - h / 2 + liqH / 2 + 0.04;
+        sceneTanks.push({
+          cx: tx,
+          cy: liqCenterY,
+          cz: tz,
+          w: w - 0.08,
+          h: liqH,
+          d: d - 0.08,
+          floorY: ty - h / 2 + 0.04,
+          minX: tx - (w - 0.08) / 2,
+          maxX: tx + (w - 0.08) / 2,
+          minY: liqCenterY - liqH / 2 + 0.05,
+          maxY: liqCenterY + liqH / 2 - 0.06,
+          minZ: tz - (d - 0.08) / 2,
+          maxZ: tz + (d - 0.08) / 2
+        });
+      }
+    }
+
+    sliced.forEach((o, idx) => {
       const baseColor = new THREE.Color(o.color || "#38bdf8");
       const pbrType = this.inferPbrMaterialType(o);
       const mat = o.glass
@@ -3548,7 +3608,13 @@ export class Maou3DStage {
 
       if (o.kind === "glb_model" || o.modelUrl) {
         const cleanUrl = String(o.modelUrl || "").trim();
-        const targetScale = Math.max(0.15, Math.min(4.5, Number(o.scale ?? o.targetSize) || 1.15));
+        const isFishGlb = o.motion === "swim" || FISH_OBJ_RE.test(`${o.assetSlug || ""} ${cleanUrl}`);
+        const hostTank = isFishGlb && sceneTanks.length ? sceneTanks[0] : null;
+        let targetScale = Math.max(0.15, Math.min(4.5, Number(o.scale ?? o.targetSize) || (isFishGlb ? 0.75 : 1.15)));
+        if (hostTank) {
+          const maxAllowedInTank = Math.min(hostTank.w * 0.46, hostTank.h * 0.75, hostTank.d * 0.85);
+          targetScale = Math.max(0.28, Math.min(targetScale, maxAllowedInTank));
+        }
         const wrapper = new THREE.Group();
         const template = cleanUrl ? this.glbCache.get(cleanUrl) : null;
 
@@ -3560,6 +3626,25 @@ export class Maou3DStage {
         if (template) {
           const instance = template.clone(true);
           instance.scale.setScalar(targetScale);
+          if (isFishGlb && typeof THREE.Box3 === "function") {
+            try {
+              instance.updateMatrixWorld?.(true);
+              const preBox = new THREE.Box3().setFromObject(instance);
+              const preSz = new THREE.Vector3();
+              preBox.getSize(preSz);
+              // Force aquatic GLB models to lie horizontally with long nose-to-tail axis along +X
+              if (preSz.y > Math.max(preSz.x, preSz.z) * 1.2) {
+                instance.rotation.z = -Math.PI / 2;
+              } else if (preSz.z > preSz.x * 1.18) {
+                instance.rotation.y = Math.PI / 2;
+              }
+              instance.updateMatrixWorld?.(true);
+              const postBox = new THREE.Box3().setFromObject(instance);
+              const postCtr = new THREE.Vector3();
+              postBox.getCenter(postCtr);
+              instance.position.sub(postCtr);
+            } catch {}
+          }
           wrapper.add(instance);
           if (typeof THREE.Box3 === "function") {
             try {
@@ -3571,7 +3656,26 @@ export class Maou3DStage {
               if (Number.isFinite(sz.z) && sz.z > 0) halfD = sz.z * 0.5;
             } catch {}
           }
-          bottomGrounded = true;
+          bottomGrounded = !isFishGlb;
+        } else if (isFishGlb) {
+          // Graceful horizontal fish procedural fallback while GLB loads or if offline
+          const procFish = createFishMesh("arowana", o.color || "#38bdf8", this.arowanaTex);
+          const fitScale = Math.max(0.35, Math.min(0.82, targetScale * 0.95));
+          procFish.group.scale.setScalar(fitScale);
+          wrapper.add(procFish.group);
+          wrapper.userData.fishTail = procFish.tail;
+          halfW = 0.42 * fitScale;
+          halfH = 0.12 * fitScale;
+          halfD = 0.14 * fitScale;
+          bottomGrounded = false;
+
+          if (cleanUrl && !this.glbFailedUrls.has(cleanUrl)) {
+            this.loadGlbModel(cleanUrl).then((loadedTpl) => {
+              if (loadedTpl && (!worldKey || this.activeKey === worldKey)) {
+                this.activeKey = "";
+              }
+            });
+          }
         } else {
           // Non-blocking fallback box while async GLB loads (or if URL fails)
           const fallbackMesh = new THREE.Mesh(
@@ -3593,25 +3697,60 @@ export class Maou3DStage {
           }
         }
 
-        const baseX = o.x || 0;
-        const baseY = o.y ?? 0.0;
-        const baseZ = o.z || 0;
+        let swimBounds = null;
+        let baseX = o.x || 0;
+        let baseY = o.y ?? 0.0;
+        let baseZ = o.z || 0;
+        if (isFishGlb) {
+          if (hostTank) {
+            const mX = Math.min(hostTank.w * 0.36, Math.max(0.12, halfW * 1.05));
+            const mY = Math.min(hostTank.h * 0.34, Math.max(0.06, halfH * 1.1));
+            const mZ = Math.min(hostTank.d * 0.34, Math.max(0.08, halfD * 1.15));
+            swimBounds = {
+              minX: hostTank.minX + mX,
+              maxX: hostTank.maxX - mX,
+              minY: hostTank.minY + mY,
+              maxY: hostTank.maxY - mY,
+              minZ: hostTank.minZ + mZ,
+              maxZ: hostTank.maxZ - mZ,
+              floorY: hostTank.floorY
+            };
+            baseX = (swimBounds.minX + swimBounds.maxX) * 0.5;
+            baseY = (swimBounds.minY + swimBounds.maxY) * 0.5;
+            baseZ = (swimBounds.minZ + swimBounds.maxZ) * 0.5;
+          } else {
+            const safeBaseY = Math.max(0.32, baseY || 0.45);
+            baseY = safeBaseY;
+            swimBounds = {
+              minX: baseX - 0.55,
+              maxX: baseX + 0.55,
+              minY: Math.max(0.2, safeBaseY - 0.08),
+              maxY: safeBaseY + 0.08,
+              minZ: baseZ - 0.28,
+              maxZ: baseZ + 0.28,
+              floorY: 0.044
+            };
+          }
+        }
+
+        const safeRx = isFishGlb ? 0 : o.rx || 0;
+        const safeRz = isFishGlb ? 0 : o.rz || 0;
         wrapper.position.set(baseX, baseY, baseZ);
-        wrapper.rotation.set(o.rx || 0, o.ry || 0, o.rz || 0);
+        wrapper.rotation.set(safeRx, o.ry || 0, safeRz);
         if (o.inkOutline === true && template) {
           applyInkOutline(wrapper);
         }
         this.dioramaGroup.add(wrapper);
 
-        const glbFloorY = baseY < -0.3 ? -1.41 : 0.044;
+        const glbFloorY = hostTank ? hostTank.floorY + 0.01 : baseY < -0.3 ? -1.41 : 0.044;
         const glbShadow = this.attachContactShadow(
           this.dioramaGroup,
           baseX,
           baseZ,
-          Math.max(0.32, halfW * 1.18),
-          Math.max(0.28, halfD * 1.12),
+          Math.max(0.24, halfW * 1.12),
+          Math.max(0.18, halfD * 1.08),
           glbFloorY,
-          0.48
+          hostTank ? 0.28 : 0.48
         );
 
         this.customNodes.push({
@@ -3627,16 +3766,18 @@ export class Maou3DStage {
           halfH,
           halfD,
           bottomGrounded,
-          baseRx: o.rx || 0,
+          isFish: isFishGlb,
+          swimBounds,
+          baseRx: safeRx,
           baseRy: o.ry || 0,
-          baseRz: o.rz || 0,
+          baseRz: safeRz,
           kind: "glb_model",
-          enter: o.enter || "pop",
-          motion: o.motion || "none",
+          enter: isFishGlb ? "pop" : o.enter || "pop",
+          motion: isFishGlb ? "swim" : o.motion || "none",
           speed: o.speed || 2.5,
-          explodeY: o.explodeY || 0,
+          explodeY: isFishGlb ? 0 : o.explodeY || 0,
           thermalGlow: Boolean(o.thermalGlow),
-          seed: idx * 0.9
+          seed: idx * 0.9 + 0.35
         });
         return;
       }
@@ -4115,16 +4256,19 @@ export class Maou3DStage {
 
     this.buildDiorama(worldKey, sceneData, topicText);
 
-    // 1. AUTO-FRAMED 9:16 SHOWCASE CAMERA WITH ORGANIC MICRO-SWAY & CUBIC CURVES
+    // 1. AUTO-FRAMED 9:16 CINEMATIC CAMERA WITH CONTRASTING PER-SCENE SHOTS & MOTION CURVES
     const u3d = this.engineUpgrades || {};
     const camDyn = Math.max(0.8, Math.min(2.2, Number(u3d.cameraDynamicLevel) || 1.0));
     const motionMul = Math.max(0.8, Math.min(2.2, Number(u3d.motionIntensity) || 1.0));
     const workerEnergy = Math.max(0.8, Math.min(2.0, Number(u3d.workerIdleEnergy) || 1.0));
-    const shot = visual.stage3d?.cameraShot || "closeup_hands";
+    const shot = visual.stage3d?.cameraShot || "wide_establishing";
     const envType = visual.stage3d?.environment || "wood_desk";
-    const shakeDecay = phase === "TAPI" && sceneElapsedSec < 0.7 ? Math.pow(1 - sceneElapsedSec / 0.7, 1.5) : 0;
-    const shakeX = shakeDecay > 0 ? Math.sin(tSec * 52) * 0.075 * camDyn * shakeDecay : 0;
-    const shakeY = shakeDecay > 0 ? Math.cos(tSec * 44) * 0.05 * camDyn * shakeDecay : 0;
+    const shakeDecay =
+      (phase === "TAPI" || shot === "low_angle_hazard" || shot === "disaster_shake") && sceneElapsedSec < 0.9
+        ? Math.pow(1 - sceneElapsedSec / 0.9, 1.4)
+        : 0;
+    const shakeX = shakeDecay > 0 ? Math.sin(tSec * 52) * 0.085 * camDyn * shakeDecay : 0;
+    const shakeY = shakeDecay > 0 ? Math.cos(tSec * 44) * 0.055 * camDyn * shakeDecay : 0;
 
     // Multi-frequency organic handheld cinema breathing sway
     const organicAz =
@@ -4141,63 +4285,109 @@ export class Maou3DStage {
     const distY = (bounds.spanH * 0.5) / (Math.tan(vFovRad / 2) * 0.44);
     let dist = Math.max(2.15, distX, distY, bounds.spanD * 0.65 + 1.35);
 
-    let az = 0.22; // +12.5 deg clean 3/4 view
-    let elev = 0.44; // ~25 deg downward look
-    const dollyProgress = easeInOutCubic(Math.min(1, Math.max(0, sceneElapsedSec) / 4.2));
-    const pushFactor = 1.0 - dollyProgress * Math.min(0.14, 0.088 * camDyn);
+    let az = 0.22;
+    let elev = 0.44;
+    let lookBiasY = 0;
+    let shotRollBias = 0;
+    const clampedElapsed = Math.max(0, sceneElapsedSec);
+    const dollyProgress = easeInOutCubic(Math.min(1, clampedElapsed / 3.8));
+    let pushFactor = 1.0 - dollyProgress * Math.min(0.16, 0.095 * camDyn);
     const extraCamOrbit = camDyn > 1.02 ? Math.sin(tSec * 0.65 * camDyn) * 0.14 * (camDyn - 0.85) : 0;
     const extraCamElev = camDyn > 1.02 ? Math.cos(tSec * 0.5 * camDyn) * 0.04 * (camDyn - 0.85) : 0;
 
-    if (shot === "isometric_cutaway") {
-      az = 0.46 + Math.sin(tSec * 0.45 * camDyn) * 0.07 * camDyn + extraCamOrbit + organicAz;
-      elev = 0.54 + extraCamElev + organicElev;
+    if (shot === "wide_establishing") {
+      // Sweeping wide establishing overview (high 3/4 pan introducing full diorama!)
+      az = 0.62 - dollyProgress * 0.32 + extraCamOrbit + organicAz;
+      elev = 0.54 - dollyProgress * 0.06 + extraCamElev + organicElev;
+      dist *= 1.34;
+      pushFactor = 1.02 - dollyProgress * 0.06;
+    } else if (shot === "closeup_drama") {
+      // Tight dramatic close-up with rapid push-in tension & subtle Dutch angle
+      const rush = easeOutCubic(Math.min(1, clampedElapsed / 2.2));
+      az = -0.34 + Math.sin(tSec * 0.72 * camDyn) * 0.07 + extraCamOrbit * 0.6 + organicAz;
+      elev = 0.21 + extraCamElev + organicElev;
+      dist *= 0.74;
+      pushFactor = 1.0 - rush * 0.18;
+      shotRollBias = 0.032;
+    } else if (shot === "low_angle_hazard") {
+      // Dramatic low-angle surge looking up at danger with aggressive zoom-in & crimson tension
+      const surge = easeOutCubic(Math.min(1, clampedElapsed / 1.9));
+      az = -0.52 + surge * 0.18 + extraCamOrbit * 0.5 + organicAz;
+      elev = 0.075 + Math.sin(tSec * 1.8) * 0.018 + organicElev * 0.5;
+      dist *= 0.82;
+      pushFactor = 1.0 - surge * 0.2;
+      lookBiasY = 0.12;
+      shotRollBias = -0.028;
+    } else if (shot === "orbit_inspect") {
+      // Smooth continuous ~68° cinematic orbital sweep around the engineering solution!
+      const orbitP = easeInOutCubic(Math.min(1, clampedElapsed / 4.2));
+      az = -0.62 + orbitP * 1.22 + Math.sin(tSec * 0.4) * 0.04 + organicAz;
+      elev = 0.31 + Math.sin(orbitP * Math.PI) * 0.06 + extraCamElev + organicElev;
+      dist *= 0.96;
+      pushFactor = 1.0 - orbitP * 0.08;
+    } else if (shot === "hero_climax_push") {
+      // Rising heroic crane + steady dolly-in reveal for the Climax verdict!
+      const riseP = easeInOutCubic(Math.min(1, clampedElapsed / 3.6));
+      az = 0.42 - riseP * 0.62 + extraCamOrbit * 0.6 + organicAz;
+      elev = 0.11 + riseP * 0.24 + extraCamElev + organicElev;
       dist *= 1.04;
-    } else if (shot === "side_inspection") {
-      az = -0.44 + Math.cos(tSec * 0.45 * camDyn) * 0.06 * camDyn + extraCamOrbit + organicAz;
-      elev = 0.36 + extraCamElev + organicElev;
-      dist *= 0.98;
-    } else if (shot === "corridor_view") {
-      az = Math.sin(tSec * 0.45 * camDyn) * 0.08 * camDyn + extraCamOrbit + organicAz;
-      elev = 0.32 + extraCamElev + organicElev;
-      dist *= 1.06;
-    } else if (shot === "hero_low") {
-      az = Math.sin(tSec * 0.5 * camDyn) * 0.25 * camDyn + extraCamOrbit + organicAz;
-      elev = 0.18 + extraCamElev + organicElev;
-      dist *= 1.02;
-    } else if (shot === "disaster_shake") {
-      az = 0.14 + extraCamOrbit * 0.7 + organicAz;
-      elev = 0.38 + extraCamElev + organicElev;
-      dist *= 0.94;
-    } else if (shot === "room_closeup" || shot === "bunker_view") {
-      az = 0.18 + Math.sin(tSec * 0.4 * camDyn) * 0.06 * camDyn + extraCamOrbit + organicAz;
-      elev = 0.16 + extraCamElev + organicElev;
+      pushFactor = 1.02 - riseP * 0.22;
+      lookBiasY = 0.08;
+    } else if (shot === "isometric_cutaway") {
+      az = 0.52 + Math.sin(tSec * 0.45 * camDyn) * 0.08 * camDyn + extraCamOrbit + organicAz;
+      elev = 0.56 + extraCamElev + organicElev;
       dist *= 1.12;
+    } else if (shot === "side_inspection") {
+      az = -0.66 + Math.cos(tSec * 0.5 * camDyn) * 0.09 * camDyn + extraCamOrbit + organicAz;
+      elev = 0.28 + extraCamElev + organicElev;
+      dist *= 0.92;
+    } else if (shot === "corridor_view") {
+      az = Math.sin(tSec * 0.5 * camDyn) * 0.12 * camDyn + extraCamOrbit + organicAz;
+      elev = 0.26 + extraCamElev + organicElev;
+      dist *= 1.04;
+    } else if (shot === "hero_low") {
+      az = Math.sin(tSec * 0.55 * camDyn) * 0.32 * camDyn + extraCamOrbit + organicAz;
+      elev = 0.12 + extraCamElev + organicElev;
+      dist *= 0.88;
+      lookBiasY = 0.08;
+    } else if (shot === "disaster_shake") {
+      const surge = easeOutCubic(Math.min(1, clampedElapsed / 1.8));
+      az = 0.28 - surge * 0.14 + extraCamOrbit * 0.7 + organicAz;
+      elev = 0.2 + extraCamElev + organicElev;
+      dist *= 0.82;
+      pushFactor = 1.0 - surge * 0.16;
+      shotRollBias = 0.025;
+    } else if (shot === "room_closeup" || shot === "bunker_view") {
+      az = 0.18 + Math.sin(tSec * 0.4 * camDyn) * 0.08 * camDyn + extraCamOrbit + organicAz;
+      elev = 0.15 + extraCamElev + organicElev;
+      dist *= 1.08;
     } else if (shot === "rooftop_view") {
-      az = 0.34 + Math.sin(tSec * 0.35 * camDyn) * 0.06 * camDyn + extraCamOrbit + organicAz;
-      elev = 0.46 + extraCamElev + organicElev;
+      az = 0.38 + Math.sin(tSec * 0.35 * camDyn) * 0.08 * camDyn + extraCamOrbit + organicAz;
+      elev = 0.48 + extraCamElev + organicElev;
       dist *= 1.18;
     } else if (shot === "full_cross_section") {
-      az = Math.sin(tSec * 0.35 * camDyn) * 0.06 * camDyn + extraCamOrbit + organicAz;
-      elev = 0.14 + extraCamElev + organicElev;
+      az = Math.sin(tSec * 0.35 * camDyn) * 0.08 * camDyn + extraCamOrbit + organicAz;
+      elev = 0.13 + extraCamElev + organicElev;
       dist *= 1.24;
     } else if (shot === "macro_plate") {
-      az = 0.14 + Math.sin(tSec * 0.5 * camDyn) * 0.05 * camDyn + extraCamOrbit + organicAz;
-      elev = 0.52 + extraCamElev + organicElev;
-      dist *= 1.08;
+      az = 0.16 + Math.sin(tSec * 0.55 * camDyn) * 0.08 * camDyn + extraCamOrbit + organicAz;
+      elev = 0.48 + extraCamElev + organicElev;
+      dist *= 0.86;
     } else {
-      az = 0.20 + Math.sin(tSec * 0.4 * camDyn) * 0.05 * camDyn + extraCamOrbit + organicAz;
-      elev = 0.20 + extraCamElev + organicElev;
-      dist *= 1.18;
+      // closeup_hands default
+      az = 0.24 + Math.sin(tSec * 0.48 * camDyn) * 0.08 * camDyn + extraCamOrbit + organicAz;
+      elev = 0.25 + extraCamElev + organicElev;
+      dist *= 0.88;
     }
 
-    const activeDist = Math.max(3.85, dist * pushFactor * 1.14);
+    const activeDist = Math.max(2.65, dist * pushFactor * 1.06);
     const horizDist = activeDist * Math.cos(elev);
     const camX = bounds.cx + Math.sin(az) * horizDist + shakeX + organicMicroX;
     const camY = bounds.cy + Math.sin(elev) * activeDist + shakeY + organicMicroY;
     const camZ = bounds.cz + Math.cos(az) * horizDist;
 
     // Look slightly above center so the 3D subject settles cleanly in the open middle stage (y=260..740), clear of top HUD & bottom subtitles
-    const lookYOffset = Math.min(0.24, Math.max(0.06, bounds.spanH * 0.08));
+    const lookYOffset = Math.min(0.28, Math.max(0.06, bounds.spanH * 0.08)) + lookBiasY;
     this.camPosGoal.set(camX, camY, camZ);
     this.camLookGoal.set(bounds.cx + organicMicroX * 0.35, bounds.cy + lookYOffset + organicMicroY * 0.35, bounds.cz);
 
@@ -4226,13 +4416,14 @@ export class Maou3DStage {
         this.camTransitionFromLook = null;
       }
     } else {
-      const camDamp = 1 - Math.exp(-0.22 * (0.8 + camDyn * 0.2));
+      const camDamp = 1 - Math.exp(-0.24 * (0.85 + camDyn * 0.2));
       this.camera.position.lerp(this.camPosGoal, camDamp);
       this.cameraTarget.lerp(this.camLookGoal, camDamp);
     }
     this.camera.lookAt(this.cameraTarget);
     const subtleRoll =
-      (phase === "TAPI" ? Math.sin(tSec * 3.8) * 0.016 : Math.sin(tSec * 0.78) * 0.006) * camDyn;
+      shotRollBias +
+      (phase === "TAPI" ? Math.sin(tSec * 3.8) * 0.018 : Math.sin(tSec * 0.78) * 0.006) * camDyn;
     this.camera.rotation.z += subtleRoll;
 
     // 2. OPEN UNDERGROUND BUNKER CUTAWAY & ROOF VISIBILITY + ANIMATE "IPUL"
@@ -4295,21 +4486,34 @@ export class Maou3DStage {
     }
 
     const wk = this.worker;
-    const action = visual.workerAction || (phase === "TAPI" ? "panic" : phase === "CLIMAX" ? "celebrate" : "build");
+    const action =
+      visual.workerAction ||
+      (phase === "TAPI" ? "panic" : phase === "CLIMAX" ? "celebrate" : phase === "JADI" ? "point_explain" : "inspect");
     wk.root.scale.setScalar(1);
+    let wkBaseX = 0;
+    let wkBaseY = -0.32;
+    let wkBaseZ = -0.88;
     if (visual.stage3d?.environment === "house_bunker" || hero === "bitcoin_bunker") {
       if (shot === "bunker_view" || shot === "full_cross_section") {
-        wk.root.position.set(-0.92, -1.44, -0.25);
+        wkBaseX = -0.92;
+        wkBaseY = -1.44;
+        wkBaseZ = -0.25;
         wk.root.scale.setScalar(0.82);
       } else {
-        wk.root.position.set(-0.25, 0.0, -0.58);
+        wkBaseX = -0.25;
+        wkBaseY = 0.0;
+        wkBaseZ = -0.58;
       }
     } else if (hero === "supersonic_jet") {
-      wk.root.position.set(1.15, 0.0, -0.55);
-    } else {
-      wk.root.position.set(0, -0.32, -0.88);
+      wkBaseX = 1.15;
+      wkBaseY = 0.0;
+      wkBaseZ = -0.55;
     }
-    if (this.worker.capingHat.visible) wk.root.position.set(-0.55, 0, 0.25);
+    if (this.worker.capingHat.visible) {
+      wkBaseX = -0.55;
+      wkBaseY = 0;
+      wkBaseZ = 0.25;
+    }
 
     wk.flameTip.visible = action === "heat";
     wk.basketRim.visible = action === "long_net" || this.worker.capingHat.visible;
@@ -4319,67 +4523,88 @@ export class Maou3DStage {
     const anticipationSway = Math.sin(tSec * 1.9 * workerEnergy) * 0.09 * wkAmp;
     const vEnergy = Math.max(0, Math.min(1, Number(voiceEnergy) || 0));
     let stretchY = 1.0;
+    let wkRecoilZ = 0;
+    let wkPoseProfile = "jadi_solution";
 
-    if (action === "cover_ears") {
-      const wave = Math.sin(tSec * 14);
-      wk.hips.position.y = 0.68 + wave * 0.03 * wkAmp;
-      wk.hips.rotation.set(0.08, anticipationSway * 0.7, 0);
-      wk.leftArm.rotation.set(-1.75, 0, -0.52);
-      wk.rightArm.rotation.set(-1.75, 0, 0.52);
-      if (wk.leftForearm) wk.leftForearm.rotation.set(-1.25, 0, 0.35);
-      if (wk.rightForearm) wk.rightForearm.rotation.set(-1.25, 0, -0.35);
-      wk.head.rotation.set(0.12, wave * 0.28 * wkAmp, 0);
-      stretchY = 1.0 - Math.abs(wave) * 0.04 * wkAmp;
-      wk.toolGroup.visible = false;
-    } else if (action === "long_net") {
+    if (action === "long_net") {
+      wkPoseProfile = "long_net";
       const swing = Math.sin(tSec * 4 * workerEnergy);
       wk.hips.position.y = 0.68 + Math.sin(tSec * 3.5) * 0.025 * wkAmp + idleBreath;
-      wk.hips.rotation.set(0.12, anticipationSway, 0);
+      wk.hips.rotation.set(0.14, anticipationSway, 0);
       wk.leftArm.rotation.set(-0.95 + idleBreath * 4, 0, -0.1);
-      wk.rightArm.rotation.set(-1.15 + swing * 0.22 * wkAmp, 0, 0.14);
+      wk.rightArm.rotation.set(-1.15 + swing * 0.24 * wkAmp, 0, 0.14);
       if (wk.leftForearm) wk.leftForearm.rotation.set(-0.55, 0, 0.12);
-      if (wk.rightForearm) wk.rightForearm.rotation.set(-0.48 + swing * 0.18 * wkAmp, 0, -0.08);
+      if (wk.rightForearm) wk.rightForearm.rotation.set(-0.48 + swing * 0.2 * wkAmp, 0, -0.08);
       wk.head.rotation.set(0.15 + idleBreath * 2, anticipationSway * 0.8, 0);
       stretchY = 1.0 + Math.cos(tSec * 3.5) * 0.032 * wkAmp;
       wk.toolGroup.visible = true;
-    } else if (action === "panic" || phase === "TAPI") {
-      const hopPhase = tSec * 11 * Math.sqrt(workerEnergy);
-      const hop = Math.abs(Math.sin(hopPhase));
-      const anticipateDip = Math.cos(hopPhase * 2) * 0.055;
-      wk.hips.position.y = 0.68 + hop * 0.11 * wkAmp;
-      wk.hips.rotation.set(-0.04 + anticipateDip, Math.sin(tSec * 8) * 0.14 * wkAmp, 0);
-      wk.leftArm.rotation.set(-2.05 + Math.sin(tSec * 15) * 0.38 * wkAmp, 0, -0.26);
-      wk.rightArm.rotation.set(-2.05 - Math.sin(tSec * 15) * 0.38 * wkAmp, 0, 0.26);
-      if (wk.leftForearm) wk.leftForearm.rotation.set(-0.68 + Math.cos(tSec * 15) * 0.28 * wkAmp, 0, 0.18);
-      if (wk.rightForearm) wk.rightForearm.rotation.set(-0.68 - Math.cos(tSec * 15) * 0.28 * wkAmp, 0, -0.18);
-      wk.head.rotation.set(-0.08, Math.sin(tSec * 12) * 0.3 * wkAmp, Math.sin(tSec * 10) * 0.08);
-      stretchY = 1.0 + (hop - 0.38) * 0.12 * wkAmp;
+    } else if (action === "panic" || action === "cover_ears" || phase === "TAPI") {
+      // TAPI / BAHAYA: Recoil backward, tense crouch shiver, BOTH hands clasping temples/head!
+      wkPoseProfile = "tapi_panic_headgrip";
+      const shiver = Math.sin(tSec * 15 * Math.sqrt(workerEnergy));
+      const recoilPulse = Math.abs(Math.sin(tSec * 9.5 * Math.sqrt(workerEnergy)));
+      wkRecoilZ = -0.14 - recoilPulse * 0.04 * wkAmp;
+      wk.hips.position.y = 0.61 + recoilPulse * 0.045 * wkAmp;
+      wk.hips.rotation.set(-0.22 + shiver * 0.04, shiver * 0.16 * wkAmp, shiver * 0.05);
+      // Elbows flared out, forearms sharply bent INWARD gripping sides of head/temples!
+      wk.leftArm.rotation.set(-1.52 + shiver * 0.08 * wkAmp, 0.26, -0.68);
+      wk.rightArm.rotation.set(-1.52 - shiver * 0.08 * wkAmp, -0.26, 0.68);
+      if (wk.leftForearm) wk.leftForearm.rotation.set(-1.44 + shiver * 0.08, 0, 0.62);
+      if (wk.rightForearm) wk.rightForearm.rotation.set(-1.44 - shiver * 0.08, 0, -0.62);
+      wk.head.rotation.set(-0.08, Math.sin(tSec * 12) * 0.34 * wkAmp, shiver * 0.1);
+      stretchY = 0.94 + recoilPulse * 0.06 * wkAmp;
       wk.toolGroup.visible = false;
     } else if (action === "celebrate" || phase === "CLIMAX") {
-      const jumpPhase = tSec * 7.5 * Math.sqrt(workerEnergy);
+      // CLIMAX: Triumphant victory bounce, proud upright chest, wide-open high V victory arms!
+      wkPoseProfile = "climax_victory";
+      const jumpPhase = tSec * 7.8 * Math.sqrt(workerEnergy);
       const jump = Math.abs(Math.sin(jumpPhase));
-      wk.hips.position.y = 0.68 + jump * 0.14 * wkAmp;
-      wk.hips.rotation.set(0.02, Math.sin(tSec * 3.4) * 0.16 * wkAmp, 0);
-      wk.leftArm.rotation.set(-2.45 + Math.sin(tSec * 7.5) * 0.18 * wkAmp, 0, -0.28);
-      wk.rightArm.rotation.set(-2.45 - Math.sin(tSec * 7.5) * 0.18 * wkAmp, 0, 0.28);
-      if (wk.leftForearm) wk.leftForearm.rotation.set(-0.35 + Math.cos(tSec * 7.5) * 0.22, 0, 0.14);
-      if (wk.rightForearm) wk.rightForearm.rotation.set(-0.35 - Math.cos(tSec * 7.5) * 0.22, 0, -0.14);
-      wk.head.rotation.set(-0.06, Math.sin(tSec * 3) * 0.18 * wkAmp, Math.sin(tSec * 4) * 0.06);
-      stretchY = 1.0 + (jump - 0.35) * 0.14 * wkAmp;
+      const pump = Math.sin(jumpPhase);
+      wkRecoilZ = 0.04;
+      wk.hips.position.y = 0.68 + jump * 0.17 * wkAmp;
+      wk.hips.rotation.set(-0.05, Math.sin(tSec * 3.8) * 0.22 * wkAmp, 0);
+      wk.leftArm.rotation.set(-2.68 + pump * 0.22 * wkAmp, 0, -0.44);
+      wk.rightArm.rotation.set(-2.68 - pump * 0.22 * wkAmp, 0, 0.44);
+      if (wk.leftForearm) wk.leftForearm.rotation.set(-0.22 + Math.cos(jumpPhase) * 0.16, 0, 0.1);
+      if (wk.rightForearm) wk.rightForearm.rotation.set(-0.22 - Math.cos(jumpPhase) * 0.16, 0, -0.1);
+      wk.head.rotation.set(-0.14, Math.sin(tSec * 3.2) * 0.2 * wkAmp, Math.sin(tSec * 4.2) * 0.07);
+      stretchY = 1.0 + (jump - 0.32) * 0.15 * wkAmp;
       wk.toolGroup.visible = false;
+    } else if (action === "inspect" || action === "pour" || phase === "HOOK") {
+      // HOOK: Curious forward lean-in, right hand reaching out to inspect/pour, left hand braced near hip!
+      wkPoseProfile = "hook_inspect_lean";
+      const examine = Math.sin(tSec * 3.2 * workerEnergy);
+      const nod = Math.cos(tSec * 2.4 * workerEnergy);
+      wkRecoilZ = 0.09;
+      wk.hips.position.y = 0.66 + Math.abs(idleBreath) * 0.8;
+      wk.hips.rotation.set(0.28 + examine * 0.04 * wkAmp, 0.14 + anticipationSway * 0.6, 0);
+      wk.leftArm.rotation.set(-0.34, 0, -0.34);
+      if (wk.leftForearm) wk.leftForearm.rotation.set(-0.98, 0, 0.32);
+      wk.rightArm.rotation.set(-1.26 + examine * 0.22 * wkAmp, 0.16, 0.08);
+      if (wk.rightForearm) wk.rightForearm.rotation.set(-0.46 + nod * 0.2 * wkAmp, 0, -0.06);
+      wk.head.rotation.set(0.22 + vEnergy * 0.04, examine * 0.24 * wkAmp, 0.14 * Math.sin(tSec * 1.9));
+      stretchY = 1.0 + examine * 0.028 * wkAmp;
+      wk.toolGroup.visible = action === "pour" || this.worker.capingHat.visible;
     } else {
-      const w = Math.sin(tSec * 5.2 * Math.sqrt(workerEnergy));
-      const wAnticipate = Math.cos(tSec * 5.2 * Math.sqrt(workerEnergy));
-      wk.hips.position.y = 0.68 + Math.abs(w) * 0.028 * wkAmp + Math.abs(idleBreath);
-      wk.hips.rotation.set(0.16 + w * 0.06 * wkAmp, anticipationSway, 0);
-      wk.rightArm.rotation.set(-0.88 + w * 0.34 * wkAmp, 0, 0.14 + wAnticipate * 0.16 * wkAmp);
-      wk.leftArm.rotation.set(-0.78 - w * 0.24 * wkAmp, 0, -0.12 - anticipationSway * 0.45);
-      if (wk.rightForearm) wk.rightForearm.rotation.set(-0.62 - wAnticipate * 0.32 * wkAmp, 0, -0.1);
-      if (wk.leftForearm) wk.leftForearm.rotation.set(-0.56 + w * 0.24 * wkAmp, 0, 0.1);
-      wk.head.rotation.set(0.18 + w * 0.05 * wkAmp + vEnergy * 0.05, Math.sin(tSec * 2.1 * workerEnergy) * 0.14 * wkAmp, 0);
-      stretchY = 1.0 + wAnticipate * 0.042 * wkAmp + idleBreath * 0.8;
-      wk.toolGroup.visible = action === "stir" || action === "heat" || this.worker.capingHat.visible;
+      // JADI / SOLUSI (point_explain / build / stir / heat): Confident engineer stance — right arm pointing/presenting out, left arm operating mechanism!
+      wkPoseProfile = "jadi_point_operate";
+      const w = Math.sin(tSec * 5.0 * Math.sqrt(workerEnergy));
+      const wAnt = Math.cos(tSec * 5.0 * Math.sqrt(workerEnergy));
+      wkRecoilZ = 0.02;
+      wk.hips.position.y = 0.68 + Math.abs(w) * 0.03 * wkAmp + Math.abs(idleBreath);
+      wk.hips.rotation.set(0.06 + w * 0.03 * wkAmp, -0.24 + anticipationSway * 0.55, 0);
+      // Right arm reaches forward-outward pointing/presenting toward the engineering solution
+      wk.rightArm.rotation.set(-1.18 + w * 0.16 * wkAmp, -0.22, 0.42);
+      if (wk.rightForearm) wk.rightForearm.rotation.set(-0.28 + wAnt * 0.12 * wkAmp, 0, -0.08);
+      // Left arm actively cranks/stirs/operates tool
+      wk.leftArm.rotation.set(-0.72 - wAnt * 0.28 * wkAmp, 0.1, -0.18);
+      if (wk.leftForearm) wk.leftForearm.rotation.set(-0.88 + w * 0.32 * wkAmp, 0, 0.14);
+      wk.head.rotation.set(0.08 + w * 0.06 * wkAmp + vEnergy * 0.05, -0.14 + Math.sin(tSec * 2.2) * 0.14 * wkAmp, 0);
+      stretchY = 1.0 + wAnt * 0.04 * wkAmp + idleBreath * 0.8;
+      wk.toolGroup.visible = action === "stir" || action === "heat" || action === "build" || this.worker.capingHat.visible;
     }
+
+    wk.root.position.set(wkBaseX, wkBaseY, wkBaseZ + wkRecoilZ);
 
     // Squash-and-stretch volume preservation on Ipul's torso/hips + subtle chest anticipation
     const clampedStretchY = Math.max(0.88, Math.min(1.14, stretchY));
@@ -4484,7 +4709,32 @@ export class Maou3DStage {
         ey += node.explodeY * easeOutBack(expProgress);
       }
 
-      if (node.motion === "float" || node.motion === "bob") {
+      if (node.motion === "swim" && node.swimBounds) {
+        const sb = node.swimBounds;
+        const cx = (sb.minX + sb.maxX) * 0.5;
+        const cy = (sb.minY + sb.maxY) * 0.5;
+        const cz = (sb.minZ + sb.maxZ) * 0.5;
+        const ampX = Math.max(0.04, (sb.maxX - sb.minX) * 0.46);
+        const ampY = Math.max(0.01, (sb.maxY - sb.minY) * 0.36);
+        const ampZ = Math.max(0.03, (sb.maxZ - sb.minZ) * 0.44);
+        const omega = 0.95 * motionMul;
+        const u = tSec * omega + node.seed;
+        const rawX = cx + Math.sin(u) * ampX;
+        const rawZ = cz + Math.sin(u * 2.0 + node.seed) * ampZ * 0.48 + Math.cos(u) * ampZ * 0.52;
+        const rawY = cy + Math.sin(u * 1.35 + node.seed * 0.7) * ampY;
+        ex = Math.max(sb.minX, Math.min(sb.maxX, rawX));
+        ey = Math.max(sb.minY, Math.min(sb.maxY, rawY));
+        ez = Math.max(sb.minZ, Math.min(sb.maxZ, rawZ));
+        const vx = Math.cos(u) * ampX * omega;
+        const vz = (Math.cos(u * 2.0 + node.seed) * 2.0 * ampZ * 0.48 - Math.sin(u) * ampZ * 0.52) * omega;
+        const vy = Math.cos(u * 1.35 + node.seed * 0.7) * ampY * 1.35 * omega;
+        node.mesh.rotation.x = 0;
+        node.mesh.rotation.y = Math.atan2(-vz, vx);
+        node.mesh.rotation.z = Math.max(-0.14, Math.min(0.14, vy * 0.55));
+        if (node.mesh.userData?.fishTail) {
+          node.mesh.userData.fishTail.rotation.y = Math.PI + Math.sin(tSec * 11 + node.seed) * 0.36;
+        }
+      } else if (node.motion === "float" || node.motion === "bob") {
         ey += Math.sin(tSec * 2.8 * motionMul + node.seed) * 0.09 * motionMul;
       } else if (node.motion === "idle_float") {
         ey += Math.sin(tSec * 2.2 * motionMul + node.seed) * 0.075 * motionMul;
@@ -4656,37 +4906,118 @@ export class Maou3DStage {
       if (p.ketapangLeaf) p.ketapangLeaf.visible = p.isCupang && sceneNum >= 4;
       if (p.meshFence) p.meshFence.visible = sceneNum >= 4 || phase === "CLIMAX";
 
+      const wb = p.waterBounds || {
+        minX: -0.95,
+        maxX: 0.95,
+        minY: 0.14,
+        maxY: 0.85,
+        minZ: -0.5,
+        maxZ: 0.5,
+        centerY: 0.45
+      };
+
       (p.fishes || []).forEach((f, idx) => {
-        if (p.isCupang && isFighting) {
-          const ang = tSec * 5.2 + idx * Math.PI;
-          f.group.position.set(Math.cos(ang) * 0.34, f.waterYCenter, Math.sin(ang) * 0.22);
-          f.group.rotation.y = -ang;
-        } else if (isJumping && idx === 0) {
-          f.group.position.set(Math.sin(tSec * 1.5) * 0.35, f.waterYCenter + Math.abs(Math.sin(tSec * 3.8)) * 0.78, 0);
-          f.group.rotation.z = Math.cos(tSec * 3.8) * 0.8;
-        } else {
-          const ang = tSec * 1.35 + f.seed;
-          const sideX = p.divider?.visible ? (idx === 0 ? -0.45 : 0.45) : 0;
-          f.group.position.set(
-            sideX + Math.sin(ang) * (p.divider?.visible ? 0.25 : 0.68),
-            f.waterYCenter + Math.cos(tSec * 2 + idx) * 0.08,
-            Math.cos(ang) * 0.32
-          );
-          f.group.rotation.y = Math.cos(ang) >= 0 ? 0 : Math.PI;
-          f.group.rotation.z = 0;
+        const marginX = Math.min(0.42, Math.max(0.18, (f.halfLen || 0.28) * 1.02));
+        const marginZ = Math.min(0.28, Math.max(0.14, (f.halfLen || 0.28) * 0.65));
+        const marginY = Math.max(0.06, (f.halfH || 0.08) * 1.15);
+
+        let minX = wb.minX + marginX;
+        let maxX = wb.maxX - marginX;
+        if (p.divider?.visible) {
+          if (idx % 2 === 0) maxX = Math.min(maxX, -0.08 - marginX * 0.6);
+          else minX = Math.max(minX, 0.08 + marginX * 0.6);
         }
+        if (minX > maxX) {
+          const mid = (minX + maxX) * 0.5;
+          minX = mid - 0.04;
+          maxX = mid + 0.04;
+        }
+        const minZ = Math.min(wb.maxZ - marginZ, wb.minZ + marginZ);
+        const maxZ = Math.max(wb.minZ + marginZ, wb.maxZ - marginZ);
+        const minY = Math.min(wb.maxY - marginY, wb.minY + marginY);
+        const maxY = Math.max(wb.minY + marginY, wb.maxY - marginY);
+
+        const cx = (minX + maxX) * 0.5;
+        const cz = (minZ + maxZ) * 0.5;
+        const cy = (minY + maxY) * 0.5 + ((idx % 2) * 2 - 1) * Math.min(0.05, (maxY - minY) * 0.2);
+        const ampX = Math.max(0.05, (maxX - minX) * 0.46);
+        const ampZ = Math.max(0.04, (maxZ - minZ) * 0.44);
+        const ampY = Math.max(0.015, (maxY - minY) * 0.34);
+
+        const omega = (p.isCupang && isFighting ? 2.6 : 1.05) * motionMul;
+        const u = tSec * omega + f.seed;
+
+        let x;
+        let y;
+        let z;
+        let vx;
+        let vy;
+        let vz;
+
+        if (p.isCupang && isFighting) {
+          // Agile circular sparring strictly inside water volume
+          const fightRadX = Math.min(ampX, 0.32);
+          const fightRadZ = Math.min(ampZ, 0.22);
+          const ang = u + idx * Math.PI;
+          x = cx + Math.cos(ang) * fightRadX;
+          z = cz + Math.sin(ang) * fightRadZ;
+          y = cy + Math.sin(u * 1.4 + idx) * ampY * 0.5;
+          vx = -Math.sin(ang) * fightRadX * omega;
+          vz = Math.cos(ang) * fightRadZ * omega;
+          vy = Math.cos(u * 1.4 + idx) * ampY * 0.5 * 1.4 * omega;
+        } else {
+          // Smooth organic figure-8 / curved horizontal swim strictly inside water bounds
+          const figMix = 0.45;
+          x = cx + Math.sin(u) * ampX;
+          z = cz + Math.sin(u * 2.0 + f.seed * 0.5) * ampZ * figMix + Math.cos(u) * ampZ * (1 - figMix);
+          vx = Math.cos(u) * ampX * omega;
+          vz = (Math.cos(u * 2.0 + f.seed * 0.5) * 2.0 * ampZ * figMix - Math.sin(u) * ampZ * (1 - figMix)) * omega;
+          if (isJumping && idx === 0) {
+            // Shallow agitated surface skim inside tank (never hovering vertically above tank!)
+            const skimWave = Math.sin(u * 1.9);
+            const breach = skimWave > 0.35 ? (skimWave - 0.35) / 0.65 : 0;
+            y = cy + Math.sin(u * 1.4) * ampY * 0.5 + breach * (maxY - cy + 0.08);
+            vy = Math.cos(u * 1.9) * 0.22 * omega;
+          } else {
+            y = cy + Math.sin(u * 1.35 + idx * 1.2) * ampY;
+            vy = Math.cos(u * 1.35 + idx * 1.2) * ampY * 1.35 * omega;
+          }
+        }
+
+        const clampedX = Math.max(minX, Math.min(maxX, x));
+        const clampedZ = Math.max(minZ, Math.min(maxZ, z));
+        const clampedY = Math.max(minY, Math.min(isJumping && idx === 0 ? wb.maxY + 0.08 : maxY, y));
+
+        f.group.position.set(clampedX, clampedY, clampedZ);
+        // Smooth tangent heading (aligning fish +X nose to horizontal velocity vector (vx, vz))
+        f.group.rotation.x = 0;
+        f.group.rotation.y = Math.atan2(-vz, vx);
+        const maxPitch = isJumping && idx === 0 ? 0.22 : 0.14;
+        f.group.rotation.z = Math.max(-maxPitch, Math.min(maxPitch, vy * 0.45));
+
         if (f.shadowDisc) {
-          f.shadowDisc.position.set(f.group.position.x, f.floorY + 0.026, f.group.position.z);
+          f.shadowDisc.position.set(clampedX, f.floorY + 0.026, clampedZ);
           f.shadowDisc.rotation.y = f.group.rotation.y;
         }
-        if (f.tail) f.tail.rotation.y = Math.PI + Math.sin(tSec * 12 + idx) * 0.35;
+        if (f.tail) {
+          f.tail.rotation.y = Math.PI + Math.sin(tSec * (isFighting ? 16 : 11) + idx) * 0.36;
+        }
       });
     } else if (hero === "rice_fish") {
       (p.stalks || []).forEach((s) => {
         s.mesh.rotation.z = Math.sin(tSec * 2.2 + s.seed) * 0.1;
       });
       (p.fishes || []).forEach((f, idx) => {
-        f.group.position.z = ((tSec * 0.65 + f.seed) % 4.5) - 2.2;
+        const zSpan = 4.2;
+        const speedZ = 0.65 * motionMul;
+        const z = ((tSec * speedZ + f.seed) % zSpan) - 2.2;
+        const laneCenter = idx % 2 === 0 ? -0.2 : 0.2;
+        const x = Math.max(-0.38, Math.min(0.38, laneCenter + Math.sin(tSec * 2.1 + f.seed) * 0.11));
+        const vx = Math.cos(tSec * 2.1 + f.seed) * 0.11 * 2.1;
+        f.group.position.set(x, -0.18 + Math.sin(tSec * 2.5 + idx) * 0.02, z);
+        f.group.rotation.x = 0;
+        f.group.rotation.y = Math.atan2(-speedZ, vx);
+        f.group.rotation.z = 0;
         if (f.tail) f.tail.rotation.y = Math.PI + Math.sin(tSec * 12 + idx) * 0.35;
       });
     } else if (hero === "stingray_pond") {
@@ -4710,9 +5041,16 @@ export class Maou3DStage {
         });
       }
       glideList.forEach((sr, idx) => {
-        const ang = tSec * (1.2 + idx * 0.25) + sr.seed;
-        sr.group.position.set(Math.sin(ang) * 0.58, isDry ? 0.08 : 0.16 + Math.cos(tSec * 2 + idx) * 0.04, Math.cos(ang) * 0.34);
-        sr.group.rotation.y = Math.atan2(Math.cos(ang), -Math.sin(ang));
+        const omega = (1.1 + idx * 0.22) * motionMul;
+        const ang = tSec * omega + sr.seed;
+        const sx = Math.sin(ang) * 0.56;
+        const sz = Math.cos(ang) * 0.32;
+        const vx = Math.cos(ang) * 0.56 * omega;
+        const vz = -Math.sin(ang) * 0.32 * omega;
+        sr.group.position.set(sx, isDry ? 0.1 : 0.17 + Math.cos(tSec * 2 + idx) * 0.035, sz);
+        sr.group.rotation.x = 0;
+        sr.group.rotation.y = Math.atan2(-vz, vx);
+        sr.group.rotation.z = 0;
         const flap = Math.sin(tSec * 6.5 + idx) * 0.24;
         if (sr.leftWing) sr.leftWing.rotation.z = flap;
         if (sr.rightWing) sr.rightWing.rotation.z = -flap;
@@ -4783,6 +5121,57 @@ export class Maou3DStage {
         ar.mesh.scale.setScalar(0.85 + Math.sin(u * Math.PI) * 0.35);
       });
     }
+
+    this.lastFrameTelemetry = {
+      shot,
+      phase,
+      workerAction: action,
+      workerPoseProfile: wkPoseProfile,
+      camera: {
+        x: this.camera.position.x,
+        y: this.camera.position.y,
+        z: this.camera.position.z,
+        dist: activeDist,
+        az,
+        elev
+      },
+      worker: {
+        rootZ: wk.root.position.z,
+        hipsY: wk.hips.position.y,
+        hipsRotX: wk.hips.rotation.x,
+        hipsRotY: wk.hips.rotation.y,
+        leftArmRotX: wk.leftArm.rotation.x,
+        leftArmRotZ: wk.leftArm.rotation.z,
+        rightArmRotX: wk.rightArm.rotation.x,
+        rightArmRotZ: wk.rightArm.rotation.z,
+        leftForearmRotX: wk.leftForearm?.rotation?.x ?? 0,
+        rightForearmRotX: wk.rightForearm?.rotation?.x ?? 0
+      },
+      fishes: [
+        ...(p.fishes || []).map((f) => ({
+          source: "curated",
+          x: f.group.position.x,
+          y: f.group.position.y,
+          z: f.group.position.z,
+          rx: f.group.rotation.x,
+          ry: f.group.rotation.y,
+          rz: f.group.rotation.z,
+          bounds: p.waterBounds || null
+        })),
+        ...this.customNodes
+          .filter((n) => n.isFish || n.motion === "swim")
+          .map((n) => ({
+            source: "custom_glb",
+            x: n.mesh.position.x,
+            y: n.mesh.position.y,
+            z: n.mesh.position.z,
+            rx: n.mesh.rotation.x,
+            ry: n.mesh.rotation.y,
+            rz: n.mesh.rotation.z,
+            bounds: n.swimBounds || null
+          }))
+      ]
+    };
 
     this.updateAmbientParticles(tSec, phase);
     this.renderer.render(this.scene, this.camera);

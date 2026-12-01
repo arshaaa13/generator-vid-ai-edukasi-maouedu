@@ -20,6 +20,7 @@ export async function POST(request) {
       customVoiceProfile: body?.customVoiceProfile || null,
       preferClientNeuralBackup: Boolean(body?.preferClientNeuralBackup),
       forceGttsFallback: Boolean(body?.forceGttsFallback),
+      allowGttsFallback: Boolean(body?.allowGttsFallback),
       lockedProvider: body?.lockedProvider || "",
       disableModelRotation: body?.disableModelRotation !== false
     });

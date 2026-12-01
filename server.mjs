@@ -532,6 +532,7 @@ const server = http.createServer(async (req, res) => {
         customVoiceProfile: body.customVoiceProfile || null,
         preferClientNeuralBackup: Boolean(body.preferClientNeuralBackup),
         forceGttsFallback: Boolean(body.forceGttsFallback),
+        allowGttsFallback: Boolean(body.allowGttsFallback),
         lockedProvider: body.lockedProvider || "",
         disableModelRotation: body.disableModelRotation !== false
       });
