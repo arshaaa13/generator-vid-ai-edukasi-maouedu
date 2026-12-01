@@ -1951,6 +1951,66 @@ async function submitGlobalVideoFeedback(rating, btnEl) {
   }
 }
 
+async function regenerateSingleSceneClient(targetIdx = activeSceneIndex, defects = [], reason = "Regenerasi bedah 1 scene") {
+  if (!currentScript?.scenes?.[targetIdx]) {
+    return { ok: false, error: "Scene tidak ditemukan" };
+  }
+  const activeMode = getSelectedRenderMode();
+  const keys = getLocalKeys();
+  try {
+    const resp = await fetch("/api/regenerate-scene", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        scriptObj: currentScript,
+        sceneIndex: targetIdx,
+        defects,
+        reason,
+        renderMode: activeMode,
+        geminiApiKey: keys.geminiApiKey,
+        sumopodApiKey: keys.sumopodApiKey
+      })
+    });
+    const resData = await resp.json();
+    if (!resp.ok || !resData.ok || !resData.scene) {
+      throw new Error(resData.error || "Gagal meregenerasi scene tunggal.");
+    }
+
+    // Surgical update: ONLY replace scenes[targetIdx], preserving all other scenes & audio buffers!
+    const prevAnimeBp = currentScript.scenes[targetIdx]?.animeBlueprint || null;
+    currentScript.scenes[targetIdx] = {
+      ...resData.scene,
+      animeBlueprint: prevAnimeBp
+    };
+    // Mirror the server's re-linked continuity on the immediate next scene only
+    const nextLink = resData.scene.animationPlan?.motionInstructions;
+    const nextSc = currentScript.scenes[targetIdx + 1];
+    if (nextSc?.animationPlan?.motionInstructions && nextLink) {
+      nextSc.animationPlan.motionInstructions.continuityFromPrev = {
+        prevActivity: nextLink.activity,
+        prevEndOffset: nextLink.locomotion?.endOffset || null,
+        blendInSec: 0.35
+      };
+    }
+    sceneAudioBuffers.delete(targetIdx);
+
+    if (activeMode === "anime_mappa") {
+      await renderScenesWithAnimeMappa(targetIdx);
+    } else if (stage3d) {
+      stage3d.activeKey = "";
+    }
+
+    activeSceneIndex = targetIdx;
+    sceneEnterTimestamp = performance.now();
+    renderSceneList();
+    updateActiveSceneUI();
+    return { ok: true, regeneratedScene: currentScript.scenes[targetIdx], aiAssisted: resData.aiAssisted };
+  } catch (err) {
+    console.warn("Single-scene regeneration error:", err);
+    return { ok: false, error: err.message };
+  }
+}
+
 async function runGeminiVisualCritic(targetIdx = activeSceneIndex) {
   if (!currentScript?.scenes?.[targetIdx]) {
     alert("Buat video terlebih dahulu agar Gemini Vision bisa melihat dan mengevaluasi frame-nya.");
@@ -1974,7 +2034,7 @@ async function runGeminiVisualCritic(targetIdx = activeSceneIndex) {
   }
   if (criticResultBox) {
     criticResultBox.classList.remove("hidden");
-    criticResultBox.innerHTML = `<div>👁️ Mengirim tangkapan layar Scene #${targetIdx + 1} (${activeMode === "anime_mappa" ? "Anime 2D MAPPA" : "3D Klasik"}) ke <strong>Gemini Multimodal Vision</strong>...</div>`;
+    criticResultBox.innerHTML = `<div>👁️ Mengirim tangkapan layar multi-frame Scene #${targetIdx + 1} (${activeMode === "anime_mappa" ? "Anime 2D MAPPA" : "3D Klasik"}) ke <strong>Auto Vision QC (9 Pilar)</strong>...</div>`;
   }
 
   try {
@@ -1985,16 +2045,44 @@ async function runGeminiVisualCritic(targetIdx = activeSceneIndex) {
 
     while (retryCount <= 2) {
       if (retryCount > 0 && criticResultBox) {
-        criticResultBox.innerHTML = `<div>🛠️ <strong>Auto-Heal Retry ${retryCount}/2</strong> Scene #${targetIdx + 1}: menerapkan perbaikan bedah Playbook &amp; memeriksa ulang...</div>`;
+        criticResultBox.innerHTML = `<div>🛠️ <strong>Auto-Heal Retry ${retryCount}/2</strong> Scene #${targetIdx + 1}: menerapkan perbaikan bedah khusus scene ini (tanpa mengulang seluruh video)...</div>`;
       }
+
+      const sceneDur = sceneAudioBuffers.get(targetIdx)?.buffer?.duration || scene?.animationPlan?.durationSec || 4.6;
+      const nowSec = performance.now() / 1000;
+
+      // Multi-frame temporal sampling: Start (0.25s), Mid (1.4s), End (80% duration)
+      renderCompositeFrame({
+        sceneIndex: targetIdx,
+        tSec: nowSec,
+        sceneElapsedSec: 0.25,
+        sceneDurationSec: sceneDur,
+        deterministicPhrase: true
+      });
+      const frameStartDataUrl = canvas.toDataURL("image/jpeg", 0.72);
 
       renderCompositeFrame({
         sceneIndex: targetIdx,
-        tSec: performance.now() / 1000,
-        sceneElapsedSec: 1.4,
-        sceneDurationSec: sceneAudioBuffers.get(targetIdx)?.buffer?.duration || 4.6
+        tSec: nowSec + 1.15,
+        sceneElapsedSec: Math.min(sceneDur * 0.45, 1.4),
+        sceneDurationSec: sceneDur,
+        deterministicPhrase: true
       });
       const frameDataUrl = canvas.toDataURL("image/jpeg", 0.78);
+      const motionTelemetry =
+        activeMode === "anime_mappa"
+          ? animeMappaEngine?.last2DTelemetry || null
+          : stage3d?.lastFrameTelemetry || null;
+
+      renderCompositeFrame({
+        sceneIndex: targetIdx,
+        tSec: nowSec + sceneDur * 0.8,
+        sceneElapsedSec: Math.max(1.8, sceneDur * 0.8),
+        sceneDurationSec: sceneDur,
+        deterministicPhrase: true
+      });
+      const frameEndDataUrl = canvas.toDataURL("image/jpeg", 0.72);
+
       const targetBlueprint = activeMode === "anime_mappa" ? scene.animeBlueprint : null;
 
       let resp = await fetch("/api/director/critic", {
@@ -2002,6 +2090,9 @@ async function runGeminiVisualCritic(targetIdx = activeSceneIndex) {
         headers: buildDirectorHeaders(),
         body: JSON.stringify({
           frameDataUrl,
+          frameStartDataUrl,
+          frameEndDataUrl,
+          motionTelemetry,
           blueprint: targetBlueprint,
           targetMode: activeMode,
           scene,
@@ -2021,6 +2112,10 @@ async function runGeminiVisualCritic(targetIdx = activeSceneIndex) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             frameDataUrl,
+            frameStartDataUrl,
+            frameEndDataUrl,
+            motionTelemetry,
+            sceneIndex: targetIdx,
             blueprint: targetBlueprint,
             scene,
             topic: currentScript.topic || currentScript.title || "",
@@ -2053,7 +2148,11 @@ async function runGeminiVisualCritic(targetIdx = activeSceneIndex) {
         }
       }
 
-      if (data.needsRetry && retryCount < 2 && !usedFallbackRoute) {
+      if ((data.needsRetry || data.regenerateSceneOnly) && retryCount < 2 && !usedFallbackRoute) {
+        if (retryCount === 1 && Array.isArray(data.defects) && data.defects.length > 0) {
+          await regenerateSingleSceneClient(targetIdx, data.defects, data.critique || "Auto-Heal Vision QC");
+          scene = currentScript.scenes[targetIdx];
+        }
         retryCount++;
         continue;
       }
@@ -2066,6 +2165,7 @@ async function runGeminiVisualCritic(targetIdx = activeSceneIndex) {
       currentScript.scenes[targetIdx].criticPass = data.pass !== false;
       currentScript.scenes[targetIdx].criticDefects = Array.isArray(data.defects) ? data.defects : [];
       currentScript.scenes[targetIdx].criticRetries = retryCount;
+      currentScript.scenes[targetIdx].productionQc9 = data.productionQc9 || null;
     }
     if (data.styleLesson) {
       saveCinemaStyleLesson(data.styleLesson, data.overallScore, { targetMode: activeMode });
@@ -2076,6 +2176,7 @@ async function runGeminiVisualCritic(targetIdx = activeSceneIndex) {
 
     const memCount = getCinemaStyleMemory(activeMode).length;
     if (criticResultBox) {
+      const qc9 = data.productionQc9 || null;
       const s10 = data.scores10 || null;
       const cr = data.criteria || null;
       const bd = data.breakdown || {};
@@ -2085,6 +2186,9 @@ async function runGeminiVisualCritic(targetIdx = activeSceneIndex) {
         : cr
           ? `Cel 2D <strong>${cr.celAuthenticity}</strong> • Key/Light <strong>${cr.chromaLightIntegration}</strong> • Readability <strong>${cr.satsueiReadability}</strong> • Balance <strong>${cr.compositionBalance}</strong>`
           : `Framing ${bd.framing || "-"} • Lighting ${bd.lighting || "-"} • Depth ${bd.depthAndBokeh || "-"} • Vibe ${bd.cinematicVibe || "-"}`;
+      const qc9Html = qc9
+        ? `<div style="font-size:0.70rem;color:#93c5fd;margin-top:3px;">9-Pilar QC: Konsistensi <strong>${qc9.character_consistency}</strong> • Gerak <strong>${qc9.motion_smoothness}</strong> • Anatomi <strong>${qc9.anatomical_accuracy}</strong> • Fisik/Objek <strong>${qc9.object_interaction}</strong> • Temporal <strong>${qc9.frame_to_frame_consistency}</strong> • Kamera <strong>${qc9.camera_stability}</strong></div>`
+        : "";
       const issuesHtml =
         Array.isArray(data.issues) && data.issues.length
           ? `<div style="margin-top:3px;font-size:0.72rem;color:#fca5a5;">Isu: ${data.issues.map((x) => escapeHtml(x)).join(" • ")}</div>`
@@ -2100,16 +2204,31 @@ async function runGeminiVisualCritic(targetIdx = activeSceneIndex) {
       const scoreTitle = data.overallScore10 !== undefined
         ? `${data.overallScore10}/10 (${data.overallScore}/100)`
         : `${data.overallScore}/100`;
+      const regenOnlyBtnHtml = `<div style="margin-top:5px;"><button type="button" class="btn btn-secondary btn-sm" id="criticRegenSingleSceneBtn" data-idx="${targetIdx}">🔄 Regenerasi Scene #${targetIdx + 1} Saja (Tanpa Ulang Seluruh Video)</button></div>`;
 
       criticResultBox.classList.remove("hidden");
       criticResultBox.innerHTML = `
         <div><strong>👁️ Director QC Gate (${escapeHtml(data.visionModel)}): ${scoreTitle} • ${passBadge}${retryBadge}</strong></div>
         <div style="font-size:0.72rem;opacity:0.92;margin-top:2px;">${metricsHtml}</div>
+        ${qc9Html}
         <div style="margin-top:4px;">${escapeHtml(data.critique)}</div>
         ${issuesHtml}
         <div style="margin-top:4px;color:#fde68a;font-size:0.74rem;">✅ ${adjSummary} • Memori: <strong>${memCount}</strong></div>
+        ${regenOnlyBtnHtml}
         ${pinHint}
       `;
+      const regenSingleBtn = document.getElementById("criticRegenSingleSceneBtn");
+      if (regenSingleBtn) {
+        regenSingleBtn.addEventListener("click", async () => {
+          regenSingleBtn.disabled = true;
+          regenSingleBtn.textContent = `⏳ Meregenerasi Scene #${targetIdx + 1}...`;
+          const r = await regenerateSingleSceneClient(targetIdx, data.defects || data.issues || [], data.critique || "Manual QC Regen");
+          regenSingleBtn.disabled = false;
+          regenSingleBtn.textContent = r.ok
+            ? `✅ Scene #${targetIdx + 1} Diregenerasi!`
+            : `⚠️ Gagal Regen Scene #${targetIdx + 1}`;
+        });
+      }
     }
     sceneEnterTimestamp = performance.now();
     renderSceneList();
@@ -2416,6 +2535,7 @@ function renderSceneList() {
           ${hasAudio ? "✅ Suara Siap" : "⚪ Belum direkam"}
         </span>
         <div style="display:flex;gap:5px;flex-wrap:wrap;">
+          <button class="btn btn-secondary btn-sm regen-single-scene-btn" data-idx="${index}" title="Regenerasi naskah & rencana gerak HANYA scene ini tanpa mengulang scene lain">🔄 Regen</button>
           <button class="btn btn-secondary btn-sm rerender-cinema-btn" data-idx="${index}" title="Gambar ulang ilustrasi & animasi Anime 2D MAPPA untuk scene ini">⚔️ Anime 2D</button>
           <button class="btn btn-secondary btn-sm critic-scene-btn" data-idx="${index}" title="Evaluasi & upgrade visual scene ini via Gemini Vision">👁️ QC</button>
           ${loraBtnHtml}
@@ -2467,6 +2587,21 @@ function renderSceneList() {
       if (st) {
         st.textContent = "⚪ Teks berubah (klik Tes Scene)";
         st.classList.remove("ready");
+      }
+    });
+  });
+
+  document.querySelectorAll(".regen-single-scene-btn").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const idx = Number(btn.dataset.idx);
+      btn.disabled = true;
+      btn.textContent = "⏳ Regen...";
+      try {
+        await regenerateSingleSceneClient(idx, [], "Regenerasi manual per-scene");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🔄 Regen";
       }
     });
   });
@@ -4393,7 +4528,7 @@ function renderCompositeFrame({
     }
     if (!renderedPrimary && stage3dReady && stage3d) {
       try {
-        stage3d.renderFrame(scene, currentScript.topic || "", tSec, sceneElapsedSec, liveVoice);
+        stage3d.renderFrame(scene, currentScript.topic || "", tSec, sceneElapsedSec, liveVoice, sceneDurationSec);
         ctx.drawImage(stage3d.domElement, 0, 0, canvas.width, canvas.height);
         renderedStage3D = true;
         renderedPrimary = true;
@@ -4404,31 +4539,45 @@ function renderCompositeFrame({
     }
   }
 
+  // Aspect-safe logical 540x960 overlay coordinate mapping (supports 9:16, 1:1, and 16:9 without stretching!)
+  const uiScale = Math.min(canvas.width / 540, canvas.height / 960);
+  const uiOffsetX = (canvas.width - 540 * uiScale) * 0.5;
+  const uiOffsetY = (canvas.height - 960 * uiScale) * 0.5;
+
   if (renderedPureAnime2D) {
     // Light bottom gradient only near subtitle zone so the anime stage stays crystal clear!
-    const subGrad = ctx.createLinearGradient(0, canvas.height - 175, 0, canvas.height);
+    const gradH = Math.round(175 * uiScale);
+    const subGrad = ctx.createLinearGradient(0, canvas.height - gradH, 0, canvas.height);
     subGrad.addColorStop(0, "rgba(9, 10, 15, 0)");
     subGrad.addColorStop(1, "rgba(9, 10, 15, 0.62)");
     ctx.fillStyle = subGrad;
-    ctx.fillRect(0, canvas.height - 175, canvas.width, 175);
+    ctx.fillRect(0, canvas.height - gradH, canvas.width, gradH);
 
     // Sharp minimal broadcast anime typography (NO rounded mobile-app pills & hidden during Impact Frames!)
     const isImpactNow = Boolean(animeMappaEngine && animeMappaEngine.lastImpactMode > 0.5);
     if (!isImpactNow) {
       drawBroadcastAnimeTitleCard(ctx, scene, sceneElapsedSec);
     }
+    ctx.save();
+    ctx.translate(uiOffsetX, uiOffsetY);
+    ctx.scale(uiScale, uiScale);
     drawUntabiruSubtitles(ctx, scene);
+    ctx.restore();
     return;
   }
 
   // Wrap all 2D overlays (2.5D fallback, meter, confetti, gradient, header, cards, MC, subtitles)
-  // in logical 540x960 scale after WebGL / native video has been drawn 1:1.
+  // in aspect-safe logical 540x960 coordinates after WebGL / native video has been drawn 1:1.
   ctx.save();
-  ctx.scale(canvas.width / 540, canvas.height / 960);
-
   if (!renderedPrimary) {
+    ctx.save();
+    ctx.scale(canvas.width / 540, canvas.height / 960);
     renderToonVideoFrame(ctx, 540, 960, scene, tSec, sceneElapsedSec);
+    ctx.restore();
   }
+  ctx.translate(uiOffsetX, uiOffsetY);
+  ctx.scale(uiScale, uiScale);
+
   if (renderedStage3D) {
     drawScienceMeter(ctx, scene.visual?.meter, scene.phase, tSec);
     if (scene.phase === "CLIMAX" || scene.visual?.fx?.includes("confetti")) {
@@ -4441,7 +4590,7 @@ function renderCompositeFrame({
   subGrad.addColorStop(0, "rgba(9, 10, 15, 0)");
   subGrad.addColorStop(1, "rgba(9, 10, 15, 0.62)");
   ctx.fillStyle = subGrad;
-  ctx.fillRect(0, 960 - 175, 540, 175);
+  ctx.fillRect(-uiOffsetX / uiScale, 960 - 175, canvas.width / uiScale, 175 + uiOffsetY / uiScale);
 
   // Classic 3D @untabiru5 / @dekodaid educational cards + rounded pills
   drawTopVideoHeader(ctx, scene);
@@ -4484,7 +4633,7 @@ function startRenderLoop() {
 }
 
 // ============================================================================
-// EXPORT / DOWNLOAD 9:16 VIDEO (Deterministic H.264/AAC MP4 + MediaRecorder Fallback)
+// EXPORT / DOWNLOAD VIDEO (Deterministic H.264/AAC MP4 + Multi-Aspect-Ratio + MediaRecorder Fallback)
 // ============================================================================
 async function exportFullVideo() {
   if (!currentScript?.scenes?.length) return;
@@ -4493,7 +4642,7 @@ async function exportFullVideo() {
   exportVideoBtn.disabled = true;
   exportProgressBox.classList.remove("hidden");
   exportProgressFill.style.width = "8%";
-  exportProgressText.textContent = "1/3: Memastikan animasi & audio ElevenLabs siap...";
+  exportProgressText.textContent = "1/3: Memastikan animasi & audio siap...";
 
   const [targetW, targetH] = (exportQualitySelect?.value || "720x1280").split("x").map(Number);
   const safeName = (currentScript.topic || "maou_edu")
@@ -4537,18 +4686,23 @@ async function exportFullVideo() {
       return {
         sceneIndex: i,
         audioBuffer: entry?.buffer || null,
-        durationSec: entry?.buffer?.duration ? entry.buffer.duration + 0.15 : fallbackDur
+        playbackRate: entry?.playbackRate || 1.0,
+        durationSec: entry?.buffer?.duration
+          ? entry.buffer.duration / (entry.playbackRate || 1.0) + 0.15
+          : fallbackDur
       };
     });
 
-    // Try Deterministic Frame-by-Frame H.264/AAC MP4 Encoder first (ZERO dropped frames!)
+    // Try Deterministic Frame-by-Frame H.264/AAC MP4 Encoder first (ZERO dropped frames & ZERO blank frames!)
     isOfflineExporting = true;
     const prevAnimeW = animeMappaEngine?.width || 720;
     const prevAnimeH = animeMappaEngine?.height || 1280;
-    if (activeMode !== "anime_mappa" && targetW && targetH) {
+    if (targetW && targetH) {
       canvas.width = targetW;
       canvas.height = targetH;
-      if (stage3d) stage3d.resize(targetW, targetH);
+      if (activeMode !== "anime_mappa" && stage3d) {
+        stage3d.resize(targetW, targetH);
+      }
     }
     let mp4Result = { ok: false, fallbackRequired: true };
     try {
@@ -4615,7 +4769,7 @@ async function exportFullVideo() {
       a.download = `${safeName}_${modeSlug}_${mp4Result.width}x${mp4Result.height}.mp4`;
       a.click();
       exportProgressFill.style.width = "100%";
-      exportProgressText.textContent = `✅ Video MP4 HD selesai (${mp4Result.frames} frame • ${mp4Result.width}×${mp4Result.height})!`;
+      exportProgressText.textContent = `✅ Video MP4 HD selesai (${mp4Result.frames} frame • ${mp4Result.width}×${mp4Result.height} • ${mp4Result.aspectRatio || "HD"} • Peak Audio ${mp4Result.maxAudioPeak ?? "-"})!`;
       if (!promptWorkflow.isRunning) {
         promptWorkflow.completeStage(
           "export",
@@ -4627,7 +4781,11 @@ async function exportFullVideo() {
         downloaded: true,
         width: mp4Result.width,
         height: mp4Result.height,
-        frames: mp4Result.frames
+        aspectRatio: mp4Result.aspectRatio,
+        frames: mp4Result.frames,
+        avSyncDeltaMs: mp4Result.avSyncDeltaMs,
+        maxAudioPeak: mp4Result.maxAudioPeak,
+        blankFramesPrevented: mp4Result.blankFramesPrevented
       };
     }
 

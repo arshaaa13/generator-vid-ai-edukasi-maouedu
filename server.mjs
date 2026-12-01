@@ -7,6 +7,7 @@ import {
   CHARACTER_BIBLE,
   analyzeTikTokUrl,
   generateScriptFromPrompt,
+  regenerateSingleSceneInScript,
   synthesizeSpeechStateless
 } from "./lib/maou-engine.js";
 import { compileGeminiCinemaVideo } from "./lib/gemini-video-renderer.js";
@@ -372,6 +373,10 @@ const server = http.createServer(async (req, res) => {
       }
       const result = await critiqueAndRefineRenderedFrame({
         frameDataUrl: body.frameDataUrl,
+        frameStartDataUrl: body.frameStartDataUrl || "",
+        frameEndDataUrl: body.frameEndDataUrl || "",
+        motionTelemetry: body.motionTelemetry || null,
+        sceneIndex: Number(body.sceneIndex) || 0,
         blueprint: body.blueprint || null,
         scene: body.scene || {},
         topic: body.topic || "",
@@ -450,6 +455,23 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, result);
     }
 
+    if (pathname === "/api/regenerate-scene" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      if (!body?.scriptObj || !Array.isArray(body.scriptObj.scenes)) {
+        return sendJson(res, 400, { ok: false, error: "scriptObj.scenes wajib dikirim." });
+      }
+      const result = await regenerateSingleSceneInScript({
+        scriptObj: body.scriptObj,
+        sceneIndex: Number(body.sceneIndex) || 0,
+        defects: Array.isArray(body.defects) ? body.defects : [],
+        reason: body.reason || "",
+        renderMode: body.renderMode || "classic_3d",
+        geminiApiKey: body.geminiApiKey || "",
+        sumopodApiKey: body.sumopodApiKey || ""
+      });
+      return sendJson(res, 200, result);
+    }
+
     if (pathname === "/api/director/critic" && req.method === "POST") {
       const auth = verifyAccessPin(req);
       if (!auth.ok) return sendJson(res, auth.status, { error: auth.error });
@@ -459,6 +481,9 @@ const server = http.createServer(async (req, res) => {
       }
       const result = await evaluateSceneWithDirectorGate({
         frameDataUrl: body.frameDataUrl,
+        frameStartDataUrl: body.frameStartDataUrl || "",
+        frameEndDataUrl: body.frameEndDataUrl || "",
+        motionTelemetry: body.motionTelemetry || null,
         blueprint: body.blueprint || null,
         targetMode: body.targetMode || (body.blueprint ? "anime_mappa" : "classic_3d"),
         scene: body.scene || {},

@@ -12,6 +12,10 @@ export async function POST(request) {
 
     const result = await critiqueAndRefineRenderedFrame({
       frameDataUrl: body.frameDataUrl,
+      frameStartDataUrl: body.frameStartDataUrl || "",
+      frameEndDataUrl: body.frameEndDataUrl || "",
+      motionTelemetry: body.motionTelemetry || null,
+      sceneIndex: Number(body.sceneIndex) || 0,
       blueprint: body.blueprint || null,
       scene: body.scene || {},
       topic: body.topic || "",

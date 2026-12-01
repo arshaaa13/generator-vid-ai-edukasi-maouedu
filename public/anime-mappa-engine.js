@@ -335,10 +335,115 @@ function drawRoundedRectPath(ctx, x, y, w, h, r) {
 }
 
 // ============================================================================
+// CONTEXTUAL 2D SAKUGA KINEMATICS (Volume-Preserving Squash-Stretch, Stride & Gaze)
+// ============================================================================
+export function evaluate2DSakugaKinematics(activity = "explain_present", progress = 0, step12 = 0, voiceEnergy = 0, gazeTarget = "camera") {
+  const p = clamp01(progress);
+  const v = clamp01(voiceEnergy);
+  let stretchY = 1.0;
+  let offsetX = 0;
+  let offsetY = 0;
+  let leanRad = 0;
+
+  if (activity === "walk_approach" || activity === "run_urgent") {
+    const isRun = activity === "run_urgent";
+    const cadence = isRun ? 9.2 : 5.8;
+    const bounce = Math.abs(Math.sin(step12 * cadence));
+    offsetX = -26 + p * 38;
+    offsetY = -bounce * (isRun ? 14 : 9);
+    stretchY = 0.984 + bounce * (isRun ? 0.042 : 0.028);
+    leanRad = isRun ? 0.042 : 0.022;
+  } else if (
+    activity === "pickup_drink" ||
+    activity === "pickup_inspect" ||
+    activity === "operate_build" ||
+    activity === "pour_mix"
+  ) {
+    if (p < 0.25) {
+      // Anticipation dip before reaching
+      const u = p / 0.25;
+      const dip = Math.sin(u * Math.PI);
+      stretchY = 1.0 - dip * 0.026;
+      offsetY = dip * 6.5;
+      leanRad = u * 0.018;
+    } else if (p < 0.62) {
+      // Reach & grasp extension
+      const u = (p - 0.25) / 0.37;
+      stretchY = 1.0 + Math.sin(u * Math.PI) * 0.022;
+      offsetX = Math.sin(u * Math.PI * 0.85) * 14;
+      offsetY = -Math.sin(u * Math.PI) * 5;
+      leanRad = 0.018 + Math.sin(u * Math.PI) * 0.024;
+    } else {
+      // Lift / inspect / settle
+      const u = (p - 0.62) / 0.38;
+      stretchY = 1.012 - u * 0.012;
+      offsetX = (1 - u) * 8;
+      offsetY = -(1 - u) * 6;
+      leanRad = (1 - u) * 0.016;
+    }
+  } else if (activity === "push_slide") {
+    const pushCurve = Math.sin(Math.min(1, p * 1.25) * Math.PI * 0.5);
+    stretchY = 0.980 + Math.sin(step12 * 4.5) * 0.008;
+    offsetX = -18 + pushCurve * 34;
+    offsetY = 4.5;
+    leanRad = 0.045 * pushCurve;
+  } else if (activity === "panic_recoil") {
+    if (p < 0.24) {
+      const u = p / 0.24;
+      stretchY = u < 0.45 ? 0.952 : 1.036;
+      offsetX = -Math.sin(u * Math.PI * 0.5) * 16;
+      offsetY = u < 0.45 ? 8 : -7;
+      leanRad = -0.032;
+    } else {
+      stretchY = 1.0 + Math.sin(step12 * 14) * 0.008;
+      offsetX = -12 + Math.sin(step12 * 18) * 2.2;
+      leanRad = -0.018;
+    }
+  } else if (activity === "celebrate_victory" || activity === "jump_leap") {
+    if (p < 0.20) {
+      const u = p / 0.20;
+      stretchY = 1.0 - Math.sin(u * Math.PI) * 0.038;
+      offsetY = Math.sin(u * Math.PI) * 9;
+    } else if (p < 0.58) {
+      const u = (p - 0.20) / 0.38;
+      const arc = Math.sin(u * Math.PI);
+      stretchY = 1.0 + arc * 0.040;
+      offsetY = -arc * 18;
+    } else {
+      stretchY = 1.0 + Math.sin(step12 * 3.5) * 0.012;
+    }
+  } else {
+    // explain_present / inspect_observe: speech-accented weight shift
+    offsetX = Math.sin(step12 * 1.15) * 4.5;
+    leanRad = v * 0.014;
+  }
+
+  let gazeShiftX = 0;
+  let gazeShiftY = 0;
+  if (gazeTarget === "target_object" || gazeTarget === "object") {
+    gazeShiftX = 0.13;
+    gazeShiftY = 0.06;
+  } else if (gazeTarget === "hand_mouth") {
+    gazeShiftX = 0.05;
+    gazeShiftY = 0.11;
+  } else if (gazeTarget === "floor_hazard") {
+    gazeShiftX = 0.08;
+    gazeShiftY = 0.14;
+  } else {
+    gazeShiftX = Math.sin(step12 * 0.9) * 0.04;
+    gazeShiftY = Math.cos(step12 * 0.7) * 0.025;
+  }
+
+  const squashX = 1.0 / Math.sqrt(Math.max(0.85, Math.min(1.18, stretchY)));
+  return { stretchY, squashX, offsetX, offsetY, leanRad, gazeShiftX, gazeShiftY };
+}
+
+// ============================================================================
 // LIVING 2D ANIME HOST CEL RENDERER (Shared by 2D Satsuei & 3D Presenter Mode)
 // SINGLE SOLID UNBROKEN 2D KYARA CEL + 12FPS ON-TWOS LIP-FLAP / EYE-BLINK / GLINT
+// + VOLUME-PRESERVING SQUASH-STRETCH + SMOOTH CROSS-POSE ANTICIPATION TRANSITION
 // ============================================================================
-export function drawLiving2DAnimeHostCel(ctx, charImg, poseKey, x, y, drawW, drawH, step12, voiceEnergy, flipX = false) {
+export function drawLiving2DAnimeHostCel(ctx, charImg, poseKey, x, y, drawW, drawH, step12, voiceEnergy, flipX = false, motionOpts = null) {
   if (!charImg) return;
   const sw = charImg.width || charImg.naturalWidth;
   const sh = charImg.height || charImg.naturalHeight;
@@ -350,10 +455,38 @@ export function drawLiving2DAnimeHostCel(ctx, charImg, poseKey, x, y, drawW, dra
   const breatheScaleY = 1.0 + Math.sin(step12 * 2.5) * 0.011 + steppedVoice * 0.012;
   const subtlePivot = Math.sin(step12 * 1.65) * 0.011;
 
+  const kin = motionOpts?.kinematics || {
+    stretchY: 1.0,
+    squashX: 1.0,
+    offsetX: 0,
+    offsetY: 0,
+    leanRad: 0,
+    gazeShiftX: 0,
+    gazeShiftY: 0
+  };
+  const transAlpha = motionOpts?.poseTransitionAlpha !== undefined ? clamp01(motionOpts.poseTransitionAlpha) : 1.0;
+  // Anime anticipation dip when switching between poses (0..1)
+  const transDip = transAlpha < 1.0 ? Math.sin(transAlpha * Math.PI) : 0.0;
+  const finalScaleY = breatheScaleY * kin.stretchY * (1.0 - transDip * 0.028);
+  const finalScaleX = (flipX ? -1 : 1) * kin.squashX * (1.0 + transDip * 0.018);
+
   ctx.save();
-  ctx.translate(x, y + breatheY);
-  ctx.rotate(subtlePivot);
-  ctx.scale(flipX ? -1 : 1, breatheScaleY);
+  ctx.translate(x + kin.offsetX, y + breatheY + kin.offsetY + transDip * 5.0);
+  ctx.rotate(subtlePivot + kin.leanRad);
+  ctx.scale(finalScaleX, finalScaleY);
+
+  // Smooth Cross-Pose Smear Ghost Cel during 0.18s pose transition (eliminates stiff instant pose cuts!)
+  if (transAlpha < 0.99 && motionOpts?.prevCharImg && motionOpts.prevCharImg !== charImg) {
+    const pImg = motionOpts.prevCharImg;
+    const pW = pImg.width || pImg.naturalWidth;
+    const pH = pImg.height || pImg.naturalHeight;
+    if (pW && pH) {
+      ctx.save();
+      ctx.globalAlpha = (1.0 - transAlpha) * 0.45;
+      ctx.drawImage(pImg, -drawW / 2 - (1.0 - transAlpha) * 10, -drawH, drawW, drawH);
+      ctx.restore();
+    }
+  }
 
   // SINGLE SOLID UNBROKEN DRAW CALL — 100% eliminates horizontal scanline / stripe seam artifacts!
   ctx.drawImage(charImg, -drawW / 2, -drawH, drawW, drawH);
@@ -452,25 +585,43 @@ export function drawLiving2DAnimeHostCel(ctx, charImg, poseKey, x, y, drawW, dra
       ctx.stroke();
     }
     ctx.restore();
-  } else if (steppedVoice >= 0.45 || poseKey === "pose_climax_domain" || poseKey === "pose_shock_panic") {
-    // Dramatic golden-amber anime eye glint shimmer!
-    const glintAlpha = poseKey === "pose_climax_domain" ? 0.72 : 0.45 + steppedVoice * 0.35;
+  } else {
+    // Gaze-tracked specular iris highlight shift (subtle living eye gaze direction!)
+    const ewPx = lm.eyeW * drawW;
+    const gx = (kin.gazeShiftX || 0) * ewPx;
+    const gy = (kin.gazeShiftY || 0) * ewPx;
     ctx.save();
-    ctx.globalAlpha = clamp01(glintAlpha);
+    ctx.globalAlpha = 0.78;
+    ctx.fillStyle = "#fffbeb";
     for (const [exN, eyN] of [lm.leftEye, lm.rightEye]) {
-      const ex = ox + exN * drawW;
-      const ey = oy + eyN * drawH;
-      const gr = lm.eyeW * drawW * 0.42;
-      const gGrad = ctx.createRadialGradient(ex, ey, 0, ex, ey, gr);
-      gGrad.addColorStop(0, "#fef08a");
-      gGrad.addColorStop(0.45, "rgba(245, 158, 11, 0.55)");
-      gGrad.addColorStop(1, "rgba(245, 158, 11, 0)");
-      ctx.fillStyle = gGrad;
+      const ex = ox + exN * drawW + gx;
+      const ey = oy + eyN * drawH + gy - ewPx * 0.06;
       ctx.beginPath();
-      ctx.arc(ex, ey, gr, 0, Math.PI * 2);
+      ctx.arc(ex, ey, Math.max(1.4, ewPx * 0.085), 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
+
+    if (steppedVoice >= 0.45 || poseKey === "pose_climax_domain" || poseKey === "pose_shock_panic") {
+      // Dramatic golden-amber anime eye glint shimmer!
+      const glintAlpha = poseKey === "pose_climax_domain" ? 0.72 : 0.45 + steppedVoice * 0.35;
+      ctx.save();
+      ctx.globalAlpha = clamp01(glintAlpha);
+      for (const [exN, eyN] of [lm.leftEye, lm.rightEye]) {
+        const ex = ox + exN * drawW + gx;
+        const ey = oy + eyN * drawH + gy;
+        const gr = lm.eyeW * drawW * 0.42;
+        const gGrad = ctx.createRadialGradient(ex, ey, 0, ex, ey, gr);
+        gGrad.addColorStop(0, "#fef08a");
+        gGrad.addColorStop(0.45, "rgba(245, 158, 11, 0.55)");
+        gGrad.addColorStop(1, "rgba(245, 158, 11, 0)");
+        ctx.fillStyle = gGrad;
+        ctx.beginPath();
+        ctx.arc(ex, ey, gr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
   }
 
   ctx.restore();
@@ -516,6 +667,12 @@ export class MaouAnimeMappaEngine {
     this.activeTransStyle = "whip_cut";
     this.lastImpactMode = 0;
     this.lastRenderedCut = "host";
+    this.currentPoseKey = "";
+    this.prevPoseKey = "";
+    this.prevCharImg = null;
+    this.poseSwitchTimeSec = -10;
+    this.lastPoseImg = null;
+    this.last2DTelemetry = null;
 
     this.preloadAssets();
   }
@@ -1241,8 +1398,8 @@ export class MaouAnimeMappaEngine {
   // ============================================================================
   // FIX 1 + FIX 5: SINGLE SOLID UNBROKEN 2D KYARA CEL (ZERO SCANLINES!) + LIVING LIP-FLAP / EYE-BLINK / GLINT
   // ============================================================================
-  draw2DAnimeCharacterCel(ctx, charImg, poseKey, x, y, drawW, drawH, step12, voiceEnergy, flipX = false) {
-    drawLiving2DAnimeHostCel(ctx, charImg, poseKey, x, y, drawW, drawH, step12, voiceEnergy, flipX);
+  draw2DAnimeCharacterCel(ctx, charImg, poseKey, x, y, drawW, drawH, step12, voiceEnergy, flipX = false, motionOpts = null) {
+    drawLiving2DAnimeHostCel(ctx, charImg, poseKey, x, y, drawW, drawH, step12, voiceEnergy, flipX, motionOpts);
   }
 
   // ============================================================================
@@ -1569,6 +1726,44 @@ export class MaouAnimeMappaEngine {
         }
       }
 
+      // Smooth Cross-Pose Anticipation & Motion-Smear Tracking + Contextual Squash-and-Stretch
+      if (this.currentPoseKey && this.currentPoseKey !== poseKey) {
+        this.prevPoseKey = this.currentPoseKey;
+        this.prevCharImg = this.lastPoseImg;
+        this.poseSwitchTimeSec = tSec;
+      }
+      this.currentPoseKey = poseKey;
+      const poseTransitionAlpha =
+        this.poseSwitchTimeSec > -5 ? clamp01((tSec - this.poseSwitchTimeSec) / 0.18) : 1.0;
+      this.lastPoseImg = charImg;
+
+      const animPlan = bp.animationPlan || sceneRef?.animationPlan || null;
+      const activity2d = animPlan?.motionInstructions?.activity || (isConflict ? "panic_recoil" : "explain_present");
+      const gazeTarget2d = animPlan?.facialExpression?.gazeTarget || "camera";
+      const kinematics2d = evaluate2DSakugaKinematics(activity2d, progress, step12, voiceEnergy, gazeTarget2d);
+      const motionOpts = {
+        kinematics: kinematics2d,
+        poseTransitionAlpha,
+        prevCharImg: this.prevCharImg,
+        prevPoseKey: this.prevPoseKey
+      };
+
+      this.last2DTelemetry = {
+        characterAnchorId: this.characterAnchorId,
+        characterIdentityHash:
+          bp.characterConsistencyLock?.identityHash || animPlan?.characterIdentity?.identityHash || null,
+        poseKey,
+        prevPoseKey: this.prevPoseKey,
+        poseTransitionAlpha: Number(poseTransitionAlpha.toFixed(3)),
+        activity: activity2d,
+        stretchY: Number(kinematics2d.stretchY.toFixed(4)),
+        squashX: Number(kinematics2d.squashX.toFixed(4)),
+        offsetX: Number(kinematics2d.offsetX.toFixed(2)),
+        offsetY: Number(kinematics2d.offsetY.toFixed(2)),
+        gazeShiftX: Number(kinematics2d.gazeShiftX.toFixed(3)),
+        cutMode: this.lastRenderedCut
+      };
+
       kCtx.save();
       kCtx.translate(camOffX, camOffY);
       if (camTilt) {
@@ -1581,12 +1776,12 @@ export class MaouAnimeMappaEngine {
         // Full dramatic close-up Host climax — ZERO HUD card jumping over his face!
         const cw = W * 0.94;
         const ch = cw * 1.28;
-        this.draw2DAnimeCharacterCel(kCtx, charImg, poseKey, W * 0.5, H * 1.02, cw, ch, step12, voiceEnergy);
+        this.draw2DAnimeCharacterCel(kCtx, charImg, poseKey, W * 0.5, H * 1.02, cw, ch, step12, voiceEnergy, false, motionOpts);
       } else if (layout === "host_dark_hud_split" || layout === "hero_and_genga_split" || layout === "genga_hero_focus") {
         // Host anchored cleanly bottom-left, optional sleek translucent dark-glass HUD strictly upper-right (NEVER over face!)
         const cw = W * 0.78;
         const ch = cw * 1.32;
-        this.draw2DAnimeCharacterCel(kCtx, charImg, poseKey, W * 0.30, H * 1.02, cw, ch, step12, voiceEnergy);
+        this.draw2DAnimeCharacterCel(kCtx, charImg, poseKey, W * 0.30, H * 1.02, cw, ch, step12, voiceEnergy, false, motionOpts);
         if (gengaImg) {
           showDarkHud = true;
           hudPlacement = { x: W * 0.71, y: H * 0.33, size: W * 0.38 };
@@ -1605,12 +1800,12 @@ export class MaouAnimeMappaEngine {
 
         const cw = W * 0.86;
         const ch = cw * 1.28;
-        this.draw2DAnimeCharacterCel(kCtx, charImg, poseKey, W * 0.46, H * 1.02, cw, ch, step12, voiceEnergy);
+        this.draw2DAnimeCharacterCel(kCtx, charImg, poseKey, W * 0.46, H * 1.02, cw, ch, step12, voiceEnergy, false, motionOpts);
       } else {
         // Primary dramatic Host hero framing (clean full-frame anime composition without clutter box!)
         const cw = W * 0.86;
         const ch = cw * 1.32;
-        this.draw2DAnimeCharacterCel(kCtx, charImg, poseKey, W * 0.46, H * 1.02, cw, ch, step12, voiceEnergy);
+        this.draw2DAnimeCharacterCel(kCtx, charImg, poseKey, W * 0.46, H * 1.02, cw, ch, step12, voiceEnergy, false, motionOpts);
       }
       kCtx.restore();
     }
