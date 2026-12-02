@@ -50,7 +50,7 @@ async function renderTimelineAudioOffline(sceneTimings, sampleRate = 48000, incl
 
   let cursorSec = 0;
   for (const st of sceneTimings) {
-    if (st.audioBuffer && cursorSec < totalSec) {
+    if (st.audioBuffer && !st.muted && cursorSec < totalSec) {
       const src = offline.createBufferSource();
       src.buffer = st.audioBuffer;
       if (st.playbackRate && Number.isFinite(st.playbackRate)) {
@@ -67,19 +67,24 @@ async function renderTimelineAudioOffline(sceneTimings, sampleRate = 48000, incl
       presence.Q.value = 0.9;
       presence.gain.value = 2.4;
 
-      // Smooth 8ms micro-fade at scene boundaries to prevent DC click artifacts
+      // Support Sprint 3 Timeline Audio Sync (offsetSec, volume, muted) while keeping 8ms click-free fades!
+      const rawOffset = Number.isFinite(Number(st.audioOffsetSec)) ? Number(st.audioOffsetSec) : 0;
+      const gainVol = Number.isFinite(Number(st.volume)) ? Math.max(0, Math.min(1.5, Number(st.volume))) : 1.0;
+      const startAt = Math.min(totalSec, cursorSec + Math.max(0, rawOffset));
+      const bufferSeek = rawOffset < 0 ? Math.min(st.audioBuffer.duration - 0.05, Math.abs(rawOffset)) : 0;
+      const maxPlayable = Math.max(0.04, Math.min(st.durationSec - Math.max(0, rawOffset), totalSec - startAt));
+
       const env = offline.createGain();
-      const segDur = Math.max(0.05, Math.min(st.durationSec, totalSec - cursorSec));
-      env.gain.setValueAtTime(0.0001, cursorSec);
-      env.gain.linearRampToValueAtTime(1.0, Math.min(cursorSec + 0.008, cursorSec + segDur * 0.25));
-      env.gain.setValueAtTime(1.0, Math.max(cursorSec + 0.01, cursorSec + segDur - 0.012));
-      env.gain.linearRampToValueAtTime(0.0001, cursorSec + segDur);
+      env.gain.setValueAtTime(0.0001, startAt);
+      env.gain.linearRampToValueAtTime(Math.max(0.0001, gainVol), Math.min(startAt + 0.008, startAt + maxPlayable * 0.25));
+      env.gain.setValueAtTime(Math.max(0.0001, gainVol), Math.max(startAt + 0.01, startAt + maxPlayable - 0.012));
+      env.gain.linearRampToValueAtTime(0.0001, startAt + maxPlayable);
 
       src.connect(hp);
       hp.connect(presence);
       presence.connect(env);
       env.connect(masterGain);
-      src.start(cursorSec);
+      src.start(startAt, Math.max(0, bufferSeek), maxPlayable);
     }
     cursorSec += st.durationSec;
   }

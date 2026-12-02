@@ -14,6 +14,17 @@ import { exportDeterministicMp4Video } from "/video-engine/mp4-video-exporter.js
 import { MaouPromptToVideoWorkflow } from "/video-engine/prompt-to-video-workflow.js";
 import { applyClientBaritoneDsp, applyNeuralVoiceMasterDsp } from "/voice-dsp-client.js";
 import { synthesizeIndonesianNeuralPcm } from "/piper-neural-tts.js";
+import { evaluateAudioDrivenViseme } from "/animation-core/viseme-lipsync.js";
+import { MaouPresenterController } from "/presenter/maou-presenter-controller.js";
+import { initMaouPresenterUI } from "/presenter/maou-presenter-ui.js";
+import {
+  resolveSceneDurationSec,
+  drawSceneTransitionEffect,
+  normalizeAudioSync
+} from "/timeline-editor/timeline-engine.js";
+import { initMaouTimelineEditor } from "/timeline-editor/timeline-editor.js";
+import { MaouProjectStore } from "/projects/project-store.js";
+import { initMaouProjectManagerUI } from "/projects/project-manager-ui.js";
 
 const canvas = document.getElementById("videoCanvas");
 const ctx = canvas.getContext("2d");
@@ -121,6 +132,240 @@ const toggleSfx = document.getElementById("toggleSfx");
 const toggleBgm = document.getElementById("toggleBgm");
 const veoHeroToggleWrap = document.getElementById("veoHeroToggleWrap");
 const toggleVeoHeroShots = document.getElementById("toggleVeoHeroShots");
+
+// Sprint 2 — Modular AI Virtual Presenter Maou Controller & UI Binding
+const presenterController = new MaouPresenterController({
+  poseCache: mc3dPoseCache,
+  drawHostCel: drawLiving2DAnimeHostCel
+});
+let timelineEditor = null;
+const timelineScrubState = {
+  active: false,
+  sceneIndex: 0,
+  sceneElapsedSec: 0,
+  sceneDurationSec: 4.6,
+  playheadSec: 0
+};
+let projectManagerUI = null;
+const presenterUI = initMaouPresenterUI({
+  controller: presenterController,
+  toggleMcOverlay,
+  getActiveScene: () => currentScript?.scenes?.[activeSceneIndex] || null,
+  getActiveSceneIndex: () => activeSceneIndex,
+  onChange: () => {
+    if (currentScript?.scenes?.length) {
+      updateActiveSceneUI();
+      timelineEditor?.refresh();
+      projectManagerUI?.scheduleAutoDraftSave();
+    }
+  }
+});
+if (typeof window !== "undefined") {
+  window.__maouPresenterController = presenterController;
+}
+
+// Sprint 3 — Modular Visual Multi-Track Timeline Editor & Manual Creative Control
+timelineEditor = initMaouTimelineEditor({
+  getScript: () => currentScript,
+  getActiveSceneIndex: () => activeSceneIndex,
+  getAudioBuffers: () => sceneAudioBuffers,
+  getVideoClips: () => sceneVideoClips,
+  getRenderMode: () => getSelectedRenderMode(),
+  getIsPlaying: () => isPlaying,
+  presenterController,
+  onSelectScene: (idx) => {
+    if (!currentScript?.scenes?.length) return;
+    activeSceneIndex = Math.max(0, Math.min(currentScript.scenes.length - 1, idx));
+    activePhraseIndex = 0;
+    sceneEnterTimestamp = performance.now();
+    updateActiveSceneUI();
+  },
+  onScrubTime: ({ playheadSec, active, location }) => {
+    if (!currentScript?.scenes?.length) return;
+    if (isPlaying) stopPlayback();
+    timelineScrubState.active = Boolean(active);
+    timelineScrubState.playheadSec = playheadSec;
+    timelineScrubState.sceneIndex = location.sceneIndex;
+    timelineScrubState.sceneElapsedSec = location.sceneElapsedSec;
+    timelineScrubState.sceneDurationSec = location.sceneDurationSec;
+    activeSceneIndex = location.sceneIndex;
+    activePhraseIndex = location.phraseIndex;
+  },
+  onScriptMutated: ({ reason }) => {
+    if (reason === "reorder" || reason === "duplicate" || reason === "delete" || reason === "ai_timeline_arrange" || reason === "narration_change" || reason === "label_change") {
+      renderSceneList();
+    }
+    updateActiveSceneUI();
+    projectManagerUI?.scheduleAutoDraftSave();
+  },
+  onTogglePlay: ({ action }) => {
+    timelineScrubState.active = false;
+    if (action === "stop") stopPlayback();
+    else if (isPlaying) stopPlayback();
+    else playFullVideo();
+  },
+  onAddScene: () => {
+    addSceneBtn?.click();
+  },
+  onRerecordSceneAudio: (idx) => {
+    sceneAudioBuffers.delete(idx);
+    playSingleScene(idx).finally(() => timelineEditor?.refresh());
+  }
+});
+if (typeof window !== "undefined") {
+  window.__maouTimelineEditor = timelineEditor;
+}
+
+// Sprint 4 — Modular Project Persistence Store (Supabase + LocalStorage Fallback + Draft Recovery)
+const projectStore = new MaouProjectStore({
+  getAccessPin: () => localStorage.getItem("maou_access_pin") || ""
+});
+
+function captureStudioProjectSnapshot() {
+  if (!currentScript?.scenes?.length) return null;
+  const tlSnap = timelineEditor?.getStateSnapshot?.() || { totalDurationSec: 0, zoom: 1.0, playheadSec: 0, activeSceneIndex };
+  const presCfg = presenterController.getConfig();
+  const renderMode = getSelectedRenderMode();
+  const exportQuality = exportQualitySelect?.value || "720x1280";
+  const [ew, eh] = exportQuality.split("x").map(Number);
+  const aspectRatio = exportQuality === "1080x1080" ? "1:1" : exportQuality === "1280x720" ? "16:9" : "9:16";
+  const voiceModeEl = document.getElementById("voiceModeSelect");
+  const activeLocal = projectStore.activeClientProjectId ? projectStore.getActiveLocalProject() : null;
+  const sceneAudioMeta = currentScript.scenes.map((_, i) => {
+    const e = sceneAudioBuffers.get(i);
+    return e ? { recorded: true, provider: e.provider || "", voiceName: e.voiceName || "", durationSec: Number((e.buffer?.duration || 0).toFixed(2)), playbackRate: e.playbackRate || 1.0 } : { recorded: false };
+  });
+
+  return {
+    id: activeLocal?.id || null,
+    clientProjectId: projectStore.activeClientProjectId || activeLocal?.clientProjectId || undefined,
+    title: currentScript.title || activeLocal?.title || "Proyek MaouEdu",
+    topic: currentScript.topic || simplePromptInput?.value?.trim() || "",
+    status: activeLocal?.status || "draft",
+    renderMode,
+    presenterMode: presCfg.mode,
+    aspectRatio,
+    exportQuality,
+    sceneCount: currentScript.scenes.length,
+    totalDurationSec: tlSnap.totalDurationSec || 0,
+    script: currentScript,
+    presenterConfig: presCfg,
+    timelineConfig: {
+      zoom: tlSnap.zoom ?? 1.0,
+      playheadSec: tlSnap.playheadSec ?? 0,
+      activeSceneIndex,
+      activeInspectorTab: tlSnap.activeInspectorTab || "scene",
+      isCollapsed: Boolean(tlSnap.isCollapsed),
+      totalDurationSec: tlSnap.totalDurationSec || 0
+    },
+    voiceConfig: {
+      voiceMode: voiceModeEl?.value || localStorage.getItem("maou_voice_mode") || "free:maou_overlord",
+      elevenlabsVoiceId: activeElevenlabsVoiceId || serverConfig.elevenlabsVoiceId || "",
+      toggleSfx: Boolean(toggleSfx?.checked),
+      toggleBgm: Boolean(toggleBgm?.checked),
+      toggleYellowSubtitles: Boolean(toggleYellowSubtitles?.checked),
+      toggleMcOverlay: Boolean(toggleMcOverlay?.checked),
+      sceneAudioMeta
+    },
+    exportConfig: {
+      exportQuality,
+      aspectRatio,
+      width: ew || 720,
+      height: eh || 1280,
+      fps: 30,
+      includeBgm: Boolean(toggleBgm?.checked),
+      renderMode
+    },
+    metadata: {
+      schemaVersion: 4,
+      savedFrom: "maouedu_studio_ui",
+      lastExportAt: activeLocal?.metadata?.lastExportAt || null
+    }
+  };
+}
+
+function applyLoadedStudioProject(proj) {
+  if (!proj || !proj.script) return;
+  stopPlayback();
+  timelineScrubState.active = false;
+  currentScript = proj.script;
+  activeSceneIndex = Math.max(0, Math.min((currentScript.scenes?.length || 1) - 1, Number(proj.timelineConfig?.activeSceneIndex || 0)));
+  activePhraseIndex = 0;
+  resetVideoVoiceSession();
+  sceneAudioBuffers.clear();
+  sceneVideoClips.clear();
+
+  if (proj.renderMode) syncRenderModeUI(proj.renderMode);
+  if (proj.presenterConfig) {
+    presenterController.setConfig(proj.presenterConfig);
+  }
+  if (proj.exportConfig?.exportQuality && exportQualitySelect) {
+    exportQualitySelect.value = proj.exportConfig.exportQuality;
+  }
+  if (proj.voiceConfig) {
+    const vc = proj.voiceConfig;
+    const voiceSel = document.getElementById("voiceModeSelect");
+    if (voiceSel && vc.voiceMode) voiceSel.value = vc.voiceMode;
+    if (toggleSfx && typeof vc.toggleSfx === "boolean") toggleSfx.checked = vc.toggleSfx;
+    if (toggleBgm && typeof vc.toggleBgm === "boolean") toggleBgm.checked = vc.toggleBgm;
+    if (toggleYellowSubtitles && typeof vc.toggleYellowSubtitles === "boolean") toggleYellowSubtitles.checked = vc.toggleYellowSubtitles;
+    if (toggleMcOverlay && typeof vc.toggleMcOverlay === "boolean") toggleMcOverlay.checked = vc.toggleMcOverlay;
+  }
+
+  if (simplePromptInput && proj.topic) simplePromptInput.value = proj.topic;
+  if (videoTitleDisplay) videoTitleDisplay.textContent = proj.title || currentScript.title || "MaouEdu 9:16 Preview Stage";
+  if (currentScript.research) renderResearchBox(currentScript.research);
+
+  renderSceneList();
+  updateActiveSceneUI();
+  presenterUI?.syncActiveScene();
+  if (timelineEditor) {
+    if (Number.isFinite(Number(proj.timelineConfig?.zoom))) timelineEditor.setZoom(Number(proj.timelineConfig.zoom));
+    timelineEditor.refresh({ forceInspector: true });
+    if (Number.isFinite(Number(proj.timelineConfig?.playheadSec))) {
+      timelineEditor.setPlayheadSec(Number(proj.timelineConfig.playheadSec), { scrubPreview: true, syncScene: false });
+    }
+  }
+}
+
+projectManagerUI = initMaouProjectManagerUI({
+  store: projectStore,
+  captureSnapshot: captureStudioProjectSnapshot,
+  applyLoadedProject: applyLoadedStudioProject,
+  onProjectChanged: (proj) => {
+    if (proj?.title && currentScript) {
+      currentScript.title = proj.title;
+      if (videoTitleDisplay) videoTitleDisplay.textContent = proj.title;
+    }
+  },
+  createBlankProjectScript: (title) => ({
+    title,
+    topic: title,
+    scenes: [
+      {
+        sceneNumber: 1,
+        phase: "HOOK",
+        mcPose: "default",
+        mcPlacement: "presenter-left",
+        componentLabel: "PEMBUKAAN",
+        narration: `Selamat datang! Hari ini kita bedah [${title}] sampai tuntas!`,
+        plainNarration: `Selamat datang! Hari ini kita bedah ${title} sampai tuntas!`,
+        subtitlePhrases: parseSubtitlePhrasesClient(`Selamat datang! Hari ini kita bedah [${title}] sampai tuntas!`),
+        transitionStyle: "cut",
+        transitionDurationSec: 0,
+        audioSync: { offsetSec: 0, playbackRate: 1.0, volume: 1.0, muted: false },
+        presenter: { visible: true, placement: "left", scale: 1.0, expression: "smirk", gesture: "idle_breathe", showFocusPointer: true, focusTargetLabel: title.slice(0, 24) },
+        timeline: { recommendedDurationSec: 4.0, manualEdited: false },
+        sfx: "whoosh"
+      }
+    ]
+  })
+});
+if (typeof window !== "undefined") {
+  window.__maouProjectStore = projectStore;
+  window.__maouProjectManager = projectManagerUI;
+}
+exportQualitySelect?.addEventListener("change", () => projectManagerUI?.scheduleAutoDraftSave());
 
 function getSelectedRenderMode() {
   const checked = document.querySelector('input[name="renderMode"]:checked');
@@ -1311,6 +1556,8 @@ async function runAutonomousPromptBuild(promptText, autoPlayAfter = true) {
         },
 
         onScriptReady: async (data) => {
+          // Start a fresh project identity when user builds a brand-new AI script so previous projects are never overwritten
+          projectStore.setActiveProjectId("");
           currentScript = data;
           activeSceneIndex = 0;
           activePhraseIndex = 0;
@@ -1335,6 +1582,7 @@ async function runAutonomousPromptBuild(promptText, autoPlayAfter = true) {
           if (currentScript.referenceMetadata) showTikTokAnalysis(currentScript.referenceMetadata);
           renderSceneList();
           updateActiveSceneUI();
+          projectManagerUI?.scheduleAutoDraftSave();
         },
 
         onVisualProduction: async (data) => {
@@ -2276,6 +2524,11 @@ async function runVeoHeroShot(targetIdx) {
     await animeMappaEngine.ensureAssetsReady([scene.animeBlueprint]);
   }
   // Render pure clean Satsuei keyframe (without subtitles/header) for Veo Image-to-Video!
+  const veoPresenterState = presenterController.resolveForScene(scene, {
+    sceneIndex: targetIdx,
+    renderMode: "anime_mappa",
+    legacyToggleChecked: Boolean(toggleMcOverlay?.checked)
+  });
   animeMappaEngine.renderFrame(
     scene.animeBlueprint,
     `veo_seed_${targetIdx}_${Date.now()}`,
@@ -2283,7 +2536,7 @@ async function runVeoHeroShot(targetIdx) {
     1.2,
     4.6,
     0.2,
-    { showCharacter: Boolean(toggleMcOverlay?.checked), scene }
+    { showCharacter: veoPresenterState.visible, scene, presenterState: veoPresenterState }
   );
   const keyframeDataUrl = animeMappaEngine.captureSnapshotDataUrl(0.9);
   if (!keyframeDataUrl) {
@@ -2562,11 +2815,17 @@ function renderSceneList() {
   document.querySelectorAll(".pose-select").forEach((sel) => {
     sel.addEventListener("change", (e) => {
       const idx = Number(e.target.dataset.idx);
-      currentScript.scenes[idx].mcPose = e.target.value;
+      const val = e.target.value;
+      currentScript.scenes[idx].mcPose = val;
+      const exprMap = { default: "smirk", sarcastic: "smirk", explaining: "explaining", eureka: "eureka" };
+      presenterController.updateScenePresenter(currentScript.scenes[idx], { expression: exprMap[val] || "explaining" });
       activeSceneIndex = idx;
       updateActiveSceneUI();
     });
   });
+
+  presenterUI?.syncActiveScene();
+  timelineEditor?.refresh();
 
   document.querySelectorAll(".scene-label-input").forEach((inp) => {
     inp.addEventListener("input", (e) => {
@@ -2723,12 +2982,21 @@ function drawCoverVideo(ctx, videoEl, x, y, w, h) {
 function updateActiveSceneUI() {
   if (!currentScript?.scenes?.length) return;
   const sc = currentScript.scenes[activeSceneIndex];
+  const pState = presenterController.resolveForScene(sc, {
+    sceneIndex: activeSceneIndex,
+    renderMode: getSelectedRenderMode(),
+    legacyToggleChecked: Boolean(toggleMcOverlay?.checked)
+  });
   sceneCounterDisplay.textContent = `Scene ${activeSceneIndex + 1} / ${currentScript.scenes.length} • ${sc.phase}`;
-  activePoseBadge.textContent = `MC Pose: ${(sc.mcPose || "default").toUpperCase()}`;
+  activePoseBadge.textContent = pState.visible
+    ? `Maou: ${pState.expression.toUpperCase()} (${pState.placement})`
+    : "Maou: TANPA PRESENTER";
 
   document.querySelectorAll(".scene-card").forEach((el, idx) => {
     el.classList.toggle("active", idx === activeSceneIndex);
   });
+  presenterUI?.syncActiveScene();
+  timelineEditor?.refresh();
 }
 
 let activeElevenlabsVoiceId = "";
@@ -3261,9 +3529,10 @@ async function playSceneAudioAndWait(index, destNode = null, runId = playbackRun
       }
       if (runId !== playbackRunId || !isPlaying) return resolve();
 
+      const sync = normalizeAudioSync(sc.audioSync);
       const source = actx.createBufferSource();
       source.buffer = audioEntry.buffer;
-      source.playbackRate.value = audioEntry.playbackRate || 1.0;
+      source.playbackRate.value = (audioEntry.playbackRate || 1.0) * sync.playbackRate;
 
       const highpassFilter = actx.createBiquadFilter();
       highpassFilter.type = "highpass";
@@ -3275,16 +3544,20 @@ async function playSceneAudioAndWait(index, destNode = null, runId = playbackRun
       vocalPresence.Q.value = 0.9;
       vocalPresence.gain.value = 2.8;
 
+      const syncGain = actx.createGain();
+      syncGain.gain.value = sync.muted ? 0 : sync.volume;
+
       source.connect(highpassFilter);
       highpassFilter.connect(vocalPresence);
+      vocalPresence.connect(syncGain);
       if (analyserNode) {
-        vocalPresence.connect(analyserNode);
+        syncGain.connect(analyserNode);
         try {
           analyserNode.disconnect();
         } catch { }
         analyserNode.connect(destNode || actx.destination);
       } else {
-        vocalPresence.connect(destNode || actx.destination);
+        syncGain.connect(destNode || actx.destination);
       }
 
       if (activeAudioSource) {
@@ -3317,7 +3590,10 @@ async function playSceneAudioAndWait(index, destNode = null, runId = playbackRun
         activePhraseTimers = [];
         resolve();
       };
-      source.start(0);
+      const startWhen = actx.currentTime + Math.max(0, sync.offsetSec);
+      const bufferSeek = sync.offsetSec < 0 ? Math.min(audioEntry.buffer.duration - 0.05, Math.abs(sync.offsetSec)) : 0;
+      source.start(startWhen, Math.max(0, bufferSeek));
+      timelineEditor?.refresh();
     } else {
       const durationMs = Math.max(3200, phrases.length * 1050);
       const phraseIntervalMs = durationMs / phrases.length;
@@ -3751,176 +4027,28 @@ function drawProceduralEdutainmentScene(ctx, scene, t) {
   ctx.restore();
 }
 
-function drawMcRajaIblisPresenter(ctx, scene, tSec) {
-  if (!toggleMcOverlay?.checked) return;
-
-  const W = 540;
-  const H = 960;
-  const voice = getLiveVoiceEnergy();
-  const hasAnimatedMcVideo = Boolean(mcAnimatedVideo && mcAnimatedVideo.readyState >= 2);
-
-  // Map 3D scene pose/phase to canonical mc_default.jpg-locked 2D anime poses,
-  // biased toward Maou Vaelen's Sovereign Overlord & Sarcastic Ruler persona!
-  const resolve3DPresenterPoseKey = () => {
-    if (scene.mcPose === "sarcastic") return "pose_default_smirk";
-    if (scene.phase === "TAPI") return "pose_shock_panic";
-    if (scene.mcPose === "eureka" || scene.phase === "CLIMAX") return "pose_climax_domain";
-    if (scene.mcPose === "explaining" || scene.phase === "JADI") return "pose_explaining";
-    if (voice > 0.08 || isPlaying) return "pose_explaining";
-    return "pose_default_smirk";
-  };
-
-  const poseKey = resolve3DPresenterPoseKey();
-  const keyedPose =
-    mc3dPoseCache.get(poseKey) ||
-    mc3dPoseCache.get("pose_explaining") ||
-    mc3dPoseCache.get("pose_default_smirk");
-
-  // Primary Path: Living 2D Anime Host (zero boxy card, chroma-keyed cut-out, 12fps On-Twos + lip-flap + eye-blink!)
-  if (!hasAnimatedMcVideo && keyedPose) {
-    const sw = keyedPose.width || keyedPose.naturalWidth || 720;
-    const sh = keyedPose.height || keyedPose.naturalHeight || 960;
-    const step12 = Math.floor(tSec * 12) / 12;
-    const elapsedScene = Math.min(1, (performance.now() - sceneEnterTimestamp) / 380);
-    const slideEase = 1 - Math.pow(1 - elapsedScene, 3);
-
-    // Stand on bottom-left foreground by default so pose_explaining points directly toward center 3D diorama
-    // without ever mirroring his asymmetrical horns!
-    const isRight = scene.mcPlacement === "presenter-right";
-    const drawW = Math.round(W * 0.44);
-    const drawH = Math.round(drawW * (sh / sw));
-    const targetX = isRight ? Math.round(W - drawW * 0.44) : Math.round(drawW * 0.45);
-    const entryOffset = (1 - slideEase) * (isRight ? 46 : -46);
-    const presenterSway = Math.sin(step12 * 1.4) * 3.5;
-    const hostX = targetX + entryOffset + presenterSway;
-    const bottomY = Math.round(H * 0.855);
-
-    ctx.save();
-
-    // 1. Overlord Sovereign Rim Aura behind presenter silhouette (zero box!)
-    const auraGrad = ctx.createRadialGradient(
-      hostX,
-      bottomY - drawH * 0.48,
-      drawW * 0.08,
-      hostX,
-      bottomY - drawH * 0.48,
-      drawW * 0.66
-    );
-    const isSarcasticMood = scene.mcPose === "sarcastic" || scene.phase === "TAPI";
-    const rimTint =
-      isSarcasticMood
-        ? "rgba(225, 29, 72, 0.36)"
-        : poseKey === "pose_climax_domain"
-          ? "rgba(245, 158, 11, 0.34)"
-          : "rgba(245, 158, 11, 0.28)";
-    auraGrad.addColorStop(0, rimTint);
-    auraGrad.addColorStop(0.65, isSarcasticMood ? "rgba(136, 19, 55, 0.14)" : "rgba(180, 83, 9, 0.10)");
-    auraGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
-    ctx.fillStyle = auraGrad;
-    ctx.beginPath();
-    ctx.ellipse(hostX, bottomY - drawH * 0.48, drawW * 0.58, drawH * 0.50, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 2. Clean Overlord Sovereign Command Beam toward the 3D Diorama Subject
-    if (poseKey === "pose_explaining" || scene.phase === "JADI") {
-      const handX = isRight ? hostX - drawW * 0.24 : hostX + drawW * 0.30;
-      const handY = bottomY - drawH * 0.43;
-      const focusX = W * 0.55;
-      const focusY = H * 0.43;
-
-      ctx.save();
-      ctx.strokeStyle = `rgba(251, 191, 36, ${0.46 + voice * 0.45})`;
-      ctx.lineWidth = 2.4 + voice * 1.5;
-      ctx.setLineDash([7, 5]);
-      ctx.lineDashOffset = -tSec * 48;
-      ctx.beginPath();
-      ctx.moveTo(handX, handY);
-      ctx.lineTo(focusX, focusY);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // Overlord diamond + circular targeting reticle on 3D object
-      const pulseR = 7 + Math.sin(tSec * 7) * 2 + voice * 4;
-      ctx.strokeStyle = "rgba(253, 224, 71, 0.9)";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(focusX, focusY, pulseR, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(focusX, focusY - pulseR - 4);
-      ctx.lineTo(focusX + pulseR + 4, focusY);
-      ctx.lineTo(focusX, focusY + pulseR + 4);
-      ctx.lineTo(focusX - pulseR - 4, focusY);
-      ctx.closePath();
-      ctx.stroke();
-      ctx.fillStyle = "#fde047";
-      ctx.beginPath();
-      ctx.arc(focusX, focusY, 3, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-
-    // 3. Softly clip bottom coat edge above subtitle zone so captions stay 100% crisp
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, 0, W, Math.round(H * 0.845));
-    ctx.clip();
-
-    drawLiving2DAnimeHostCel(ctx, keyedPose, poseKey, hostX, bottomY, drawW, drawH, step12, voice, false);
-    ctx.restore();
-
-    // 4. Compact Overlord Sovereign Micro-Tag cleanly above horns on Sarcastic / Verdict beats
-    if (isSarcasticMood || scene.phase === "CLIMAX") {
-      const badgeText = scene.phase === "CLIMAX" ? "👑 VONIS PENGUASA" : "😏 DASAR MANUSIA...";
-      ctx.save();
-      ctx.font = "900 9.5px 'JetBrains Mono', monospace";
-      const bw = ctx.measureText(badgeText).width + 16;
-      const bx = isRight ? Math.min(W - bw - 14, hostX - bw / 2) : Math.max(14, hostX - bw / 2);
-      const by = Math.max(195, bottomY - drawH - 18);
-      drawRoundedRect(ctx, bx, by, bw, 21, 6);
-      ctx.fillStyle = "rgba(11, 13, 22, 0.94)";
-      ctx.fill();
-      ctx.lineWidth = 1.6;
-      ctx.strokeStyle = scene.phase === "CLIMAX" ? "#f59e0b" : "#e11d48";
-      ctx.stroke();
-      ctx.fillStyle = scene.phase === "CLIMAX" ? "#fde047" : "#fda4af";
-      ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-      ctx.fillText(badgeText, bx + 8, by + 10.5);
-      ctx.restore();
-    }
-
-    ctx.restore();
-    return;
-  }
-
-  // Fallback / Custom Uploaded Animated MC Video Path
-  if (!hasAnimatedMcVideo && (!mcImage.complete || !mcImage.naturalWidth)) return;
-
-  const isHero = scene.mcPlacement === "hero" || scene.phase === "HOOK" || scene.phase === "CLIMAX";
-  const isRight = scene.mcPlacement !== "presenter-left";
-  const elapsedScene = Math.min(1, (performance.now() - sceneEnterTimestamp) / 450);
-  const slideEase = 1 - Math.pow(1 - elapsedScene, 3);
-  const breathY = Math.sin(tSec * 2.8) * 5.5;
-  const swayX = Math.sin(tSec * 1.9) * 5.0;
-  const voiceBounceY = -voice * 11;
-
-  ctx.save();
-  const cardW = isHero ? 148 : 132;
-  const cardH = isHero ? 186 : 168;
-  const targetX = isHero ? W - cardW - 14 : isRight ? W - cardW - 14 : 14;
-  const entryOffset = (1 - slideEase) * (isRight || isHero ? 50 : -50);
-  const cardX = targetX + swayX + entryOffset;
-  const cardY = (isHero ? 548 : 566) + breathY + voiceBounceY;
-
-  drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 18);
-  ctx.clip();
-  if (hasAnimatedMcVideo) {
-    drawCoverVideo(ctx, mcAnimatedVideo, cardX, cardY, cardW, cardH);
-  } else {
-    ctx.drawImage(mcImage, cardX, cardY, cardW, cardH * 1.15);
-  }
-  ctx.restore();
+function drawMcRajaIblisPresenter(ctx, scene, tSec, visemeState = null, opts = {}) {
+  const sceneIndex = opts.sceneIndex ?? activeSceneIndex;
+  const presenterState =
+    opts.presenterState ||
+    presenterController.resolveForScene(scene, {
+      sceneIndex,
+      renderMode: getSelectedRenderMode(),
+      legacyToggleChecked: Boolean(toggleMcOverlay?.checked)
+    });
+  return presenterController.render3DOverlay(ctx, {
+    canvasW: opts.canvasW || canvas.width || 540,
+    canvasH: opts.canvasH || canvas.height || 960,
+    scene,
+    sceneIndex,
+    presenterState,
+    tSec,
+    sceneElapsedSec: opts.sceneElapsedSec ?? Math.max(0, (performance.now() - sceneEnterTimestamp) / 1000),
+    visemeState,
+    focusScreenPoint: opts.focusScreenPoint ?? stage3d?.getActiveFocusScreenPoint?.() ?? null,
+    fallbackVideoEl: mcAnimatedVideo,
+    fallbackImage: mcImage
+  });
 }
 
 function drawSelamatStamp(ctx, scene, tSec) {
@@ -3959,13 +4087,13 @@ function drawSelamatStamp(ctx, scene, tSec) {
 }
 
 function drawUntabiruSubtitles(ctx, scene) {
-  if (!toggleYellowSubtitles.checked) return;
+  if (!toggleYellowSubtitles.checked || scene?.subtitleVisible === false) return;
   const phrases = scene.subtitlePhrases || parseSubtitlePhrasesClient(scene.narration || "");
   const activeTokens = phrases[Math.min(activePhraseIndex, phrases.length - 1)] || [];
   if (!activeTokens.length) return;
 
   const W = 540;
-  const baseY = 825;
+  const baseY = 825 + (Number.isFinite(Number(scene?.subtitleOffsetY)) ? Number(scene.subtitleOffsetY) : 0);
 
   ctx.save();
   ctx.font = "900 27px 'Plus Jakarta Sans', sans-serif";
@@ -4419,7 +4547,9 @@ function renderCompositeFrame({
   tSec = performance.now() / 1000,
   sceneElapsedSec = 0,
   sceneDurationSec = 4.6,
-  deterministicPhrase = false
+  deterministicPhrase = false,
+  sceneAudioBuffer = null,
+  audioPlaybackRate = 1.0
 } = {}) {
   if (!currentScript?.scenes?.length) {
     drawIdleStandbyCanvas(ctx, tSec);
@@ -4432,8 +4562,39 @@ function renderCompositeFrame({
 
   // 1. Play uploaded MP4 clip -> else strictly render the user's SELECTED mutually-exclusive Render Mode!
   const clip = sceneVideoClips.get(sceneIndex);
-  const liveVoice = deterministicPhrase ? 0.45 + Math.abs(Math.sin(tSec * 11)) * 0.45 : getLiveVoiceEnergy();
+  const audioEntry = sceneAudioBuffers.get(sceneIndex);
+  const audioSync = normalizeAudioSync(scene.audioSync);
+  const resolvedAudioBuf =
+    !audioSync.muted && (deterministicPhrase || isPlaying || timelineScrubState.active)
+      ? (sceneAudioBuffer || audioEntry?.buffer || null)
+      : null;
+  const resolvedRate = (audioPlaybackRate || audioEntry?.playbackRate || 1.0) * audioSync.playbackRate;
+  const visemeElapsedSec = Math.max(0, sceneElapsedSec - (audioSync.offsetSec || 0));
   const mode = getSelectedRenderMode();
+  const presenterState = presenterController.resolveForScene(scene, {
+    sceneIndex,
+    renderMode: mode,
+    legacyToggleChecked: Boolean(toggleMcOverlay?.checked)
+  });
+  const visemeEmotion =
+    presenterState?.visemeEmotion ||
+    (scene.mcPose === "sarcastic"
+      ? "sarcastic"
+      : scene.phase === "TAPI"
+        ? "panic"
+        : scene.phase === "CLIMAX" || scene.mcPose === "eureka"
+          ? "happy"
+          : "explaining");
+  const visemeState = evaluateAudioDrivenViseme({
+    text: scene.plainNarration || scene.narration || "",
+    audioBuffer: resolvedAudioBuf,
+    sceneElapsedSec: visemeElapsedSec,
+    sceneDurationSec,
+    playbackRate: resolvedRate,
+    liveVoiceEnergy: audioSync.muted ? 0 : (deterministicPhrase || timelineScrubState.active) ? null : getLiveVoiceEnergy(),
+    emotion: visemeEmotion
+  });
+  const liveVoice = visemeState.voiceEnergy;
   let renderedPrimary = false;
   let renderedPureAnime2D = false;
   let renderedStage3D = false;
@@ -4515,8 +4676,10 @@ function renderCompositeFrame({
         };
         const aKey = `anime2d::${currentScript.topic || ""}::${sceneIndex}::${scene.animeRenderVersion || 1}`;
         animeMappaEngine.renderFrame(bp, aKey, tSec, sceneElapsedSec, sceneDurationSec, liveVoice, {
-          showCharacter: Boolean(toggleMcOverlay?.checked),
-          scene
+          showCharacter: presenterState.visible,
+          scene,
+          visemeState,
+          presenterState
         });
         ctx.drawImage(animeMappaEngine.domElement, 0, 0, canvas.width, canvas.height);
         renderedPrimary = true;
@@ -4528,7 +4691,7 @@ function renderCompositeFrame({
     }
     if (!renderedPrimary && stage3dReady && stage3d) {
       try {
-        stage3d.renderFrame(scene, currentScript.topic || "", tSec, sceneElapsedSec, liveVoice, sceneDurationSec);
+        stage3d.renderFrame(scene, currentScript.topic || "", tSec, sceneElapsedSec, liveVoice, sceneDurationSec, visemeState);
         ctx.drawImage(stage3d.domElement, 0, 0, canvas.width, canvas.height);
         renderedStage3D = true;
         renderedPrimary = true;
@@ -4563,6 +4726,14 @@ function renderCompositeFrame({
     ctx.scale(uiScale, uiScale);
     drawUntabiruSubtitles(ctx, scene);
     ctx.restore();
+    drawSceneTransitionEffect(ctx, {
+      canvasW: canvas.width,
+      canvasH: canvas.height,
+      transitionStyle: scene.transitionStyle || "cut",
+      sceneElapsedSec,
+      transitionDurationSec: Number.isFinite(Number(scene.transitionDurationSec)) ? Number(scene.transitionDurationSec) : 0.24,
+      sceneIndex
+    });
     return;
   }
 
@@ -4599,11 +4770,36 @@ function renderCompositeFrame({
   drawBelajarInfoPills(ctx, scene.visual, scene.phase, tSec);
   drawMilestoneStampBanner(ctx, scene.visual, scene, tSec, sceneElapsedSec);
   drawMaouVersusCard(ctx, scene.visual, tSec);
-  drawMcRajaIblisPresenter(ctx, scene, tSec);
+  ctx.restore();
+
+  // Render Maou Virtual Presenter + Dynamic Focus Pointer in FULL viewport pixel coordinates
+  // so left/right/bottom_center/PiP & 3D screen-projected focus pointer align identically on 9:16, 1:1 & 16:9!
+  drawMcRajaIblisPresenter(ctx, scene, tSec, visemeState, {
+    sceneIndex,
+    presenterState,
+    sceneElapsedSec,
+    canvasW: canvas.width,
+    canvasH: canvas.height,
+    focusScreenPoint: renderedStage3D ? stage3d?.getActiveFocusScreenPoint?.() || null : null
+  });
+
+  // Draw SELAMAT stamp & subtitles cleanly on top in aspect-safe logical 540x960 space!
+  ctx.save();
+  ctx.translate(uiOffsetX, uiOffsetY);
+  ctx.scale(uiScale, uiScale);
   drawSelamatStamp(ctx, scene, tSec);
   drawUntabiruSubtitles(ctx, scene);
-
   ctx.restore();
+
+  // Unified Sprint 3 Scene Transition Overlay (works across 9:16, 1:1 & 16:9 in preview & MP4 export!)
+  drawSceneTransitionEffect(ctx, {
+    canvasW: canvas.width,
+    canvasH: canvas.height,
+    transitionStyle: scene.transitionStyle || "cut",
+    sceneElapsedSec,
+    transitionDurationSec: Number.isFinite(Number(scene.transitionDurationSec)) ? Number(scene.transitionDurationSec) : 0.24,
+    sceneIndex
+  });
 }
 
 let isOfflineExporting = false;
@@ -4612,17 +4808,35 @@ function startRenderLoop() {
   function frame(now) {
     try {
       if (!isOfflineExporting) {
-        const tSec = now / 1000;
-        const sceneElapsedSec = Math.max(0, (now - sceneEnterTimestamp) / 1000);
-        const audioBufEntry = sceneAudioBuffers.get(activeSceneIndex);
-        const sceneDurationSec = audioBufEntry?.buffer?.duration || 4.6;
-        renderCompositeFrame({
-          sceneIndex: activeSceneIndex,
-          tSec,
-          sceneElapsedSec,
-          sceneDurationSec,
-          deterministicPhrase: false
-        });
+        if (timelineScrubState.active && !isPlaying && currentScript?.scenes?.length) {
+          const idx = Math.max(0, Math.min(currentScript.scenes.length - 1, timelineScrubState.sceneIndex));
+          const entry = sceneAudioBuffers.get(idx);
+          renderCompositeFrame({
+            sceneIndex: idx,
+            tSec: timelineScrubState.playheadSec,
+            sceneElapsedSec: timelineScrubState.sceneElapsedSec,
+            sceneDurationSec: timelineScrubState.sceneDurationSec,
+            deterministicPhrase: true,
+            sceneAudioBuffer: entry?.buffer || null,
+            audioPlaybackRate: entry?.playbackRate || 1.0
+          });
+        } else {
+          const tSec = now / 1000;
+          const sceneElapsedSec = Math.max(0, (now - sceneEnterTimestamp) / 1000);
+          const audioBufEntry = sceneAudioBuffers.get(activeSceneIndex);
+          const activeSc = currentScript?.scenes?.[activeSceneIndex];
+          const sceneDurationSec = activeSc ? resolveSceneDurationSec(activeSc, audioBufEntry) : 4.6;
+          if (isPlaying && currentScript?.scenes?.length) {
+            timelineEditor?.syncLivePlayback(activeSceneIndex, sceneElapsedSec);
+          }
+          renderCompositeFrame({
+            sceneIndex: activeSceneIndex,
+            tSec,
+            sceneElapsedSec,
+            sceneDurationSec,
+            deterministicPhrase: false
+          });
+        }
       }
     } catch (err) {
       console.error("Render frame error:", err);
@@ -4681,15 +4895,16 @@ async function exportFullVideo() {
 
     const sceneTimings = currentScript.scenes.map((sc, i) => {
       const entry = sceneAudioBuffers.get(i);
-      const phrases = sc.subtitlePhrases || parseSubtitlePhrasesClient(sc.narration || "");
-      const fallbackDur = Math.max(3.2, phrases.length * 1.05);
+      const sync = normalizeAudioSync(sc.audioSync);
+      const effRate = (entry?.playbackRate || 1.0) * sync.playbackRate;
       return {
         sceneIndex: i,
         audioBuffer: entry?.buffer || null,
-        playbackRate: entry?.playbackRate || 1.0,
-        durationSec: entry?.buffer?.duration
-          ? entry.buffer.duration / (entry.playbackRate || 1.0) + 0.15
-          : fallbackDur
+        playbackRate: effRate,
+        audioOffsetSec: sync.offsetSec,
+        volume: sync.volume,
+        muted: sync.muted,
+        durationSec: resolveSceneDurationSec(sc, entry)
       };
     });
 
@@ -4740,12 +4955,15 @@ async function exportFullVideo() {
               });
             }
           }
+          const curTiming = sceneTimings[sceneIndex] || null;
           renderCompositeFrame({
             sceneIndex,
             tSec,
             sceneElapsedSec,
             sceneDurationSec,
-            deterministicPhrase: true
+            deterministicPhrase: true,
+            sceneAudioBuffer: curTiming?.audioBuffer || null,
+            audioPlaybackRate: curTiming?.playbackRate || 1.0
           });
         },
         onProgress: (pct, msg) => {
@@ -5076,11 +5294,13 @@ analyzeTiktokBtn.addEventListener("click", async () => {
 });
 
 playFullVideoBtn.addEventListener("click", () => {
+  timelineScrubState.active = false;
   if (isPlaying) stopPlayback();
   else playFullVideo();
 });
 
 playSceneBtn.addEventListener("click", () => {
+  timelineScrubState.active = false;
   playSingleScene(activeSceneIndex);
 });
 

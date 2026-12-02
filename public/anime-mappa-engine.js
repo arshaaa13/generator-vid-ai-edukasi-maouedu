@@ -8,6 +8,13 @@
 // 5. Living 12fps On-Twos Host choreography (speech-reactive lip-flap, eye-blink, golden eye glint) + snappy 0.15s Whip/Zoom-Punch cuts
 
 import { MappaSatsuei2DWebGL } from "/video-engine/mappa-satsuei-2d-webgl.js";
+import { drawAnimeVisemeMouth2D, evaluateAudioDrivenViseme } from "/animation-core/viseme-lipsync.js";
+import {
+  drawExpressionMicroOverlay,
+  drawDynamicFocusPointer,
+  evaluatePresenterGestureKinematics,
+  computePresenterLayoutRect
+} from "/presenter/maou-presenter-controller.js";
 
 export const CHARACTER_ANCHOR_ID = "mc_default.jpg";
 
@@ -531,34 +538,34 @@ export function drawLiving2DAnimeHostCel(ctx, charImg, poseKey, x, y, drawW, dra
     ctx.restore();
   }
 
-  // 2. Speech-Reactive 2-3 Frame Cel Mouth / Lip-Flap synced to ElevenLabs voice amplitude!
-  if (steppedVoice >= 0.18) {
-    const mx = ox + lm.mouth[0] * drawW;
-    const my = oy + lm.mouth[1] * drawH;
-    const mw = lm.mouthW * drawW;
-    const openLevel = steppedVoice >= 0.55 ? 2 : 1; // 2 discrete anime cel mouth shapes (half-open / wide-open)
-    const mh = openLevel === 2 ? mw * 0.42 : mw * 0.22;
-
-    ctx.save();
-    ctx.fillStyle = "#3b0a18";
-    ctx.strokeStyle = "#090a0f";
-    ctx.lineWidth = 2.4;
-    ctx.beginPath();
-    ctx.moveTo(mx - mw * 0.46, my - mh * 0.25);
-    ctx.quadraticCurveTo(mx, my - mh * 0.55, mx + mw * 0.46, my - mh * 0.25);
-    ctx.quadraticCurveTo(mx, my + mh * 1.05, mx - mw * 0.46, my - mh * 0.25);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Subtle upper cel teeth flash on wide vowel peak
-    if (openLevel === 2) {
-      ctx.fillStyle = "#f8fafc";
-      ctx.beginPath();
-      ctx.ellipse(mx, my - mh * 0.12, mw * 0.28, mh * 0.2, 0, 0, Math.PI);
-      ctx.fill();
-    }
-    ctx.restore();
+  // 2. Real Audio-Driven Phoneme & Viseme Lip-Sync (A, I, U, E, O, closed) synced to ElevenLabs / Algenib AudioBuffer!
+  const mx = ox + lm.mouth[0] * drawW;
+  const my = oy + lm.mouth[1] * drawH;
+  const mw = lm.mouthW * drawW;
+  const activeVisemeState =
+    motionOpts?.visemeState ||
+    evaluateAudioDrivenViseme({
+      text: motionOpts?.narration || "",
+      sceneElapsedSec: Number.isFinite(motionOpts?.sceneElapsedSec) ? motionOpts.sceneElapsedSec : step12 % 4.0,
+      sceneDurationSec: Number.isFinite(motionOpts?.sceneDurationSec) ? motionOpts.sceneDurationSec : 4.2,
+      liveVoiceEnergy: clamp01(voiceEnergy),
+      emotion:
+        poseKey === "pose_shock_panic"
+          ? "panic"
+          : poseKey === "pose_climax_domain"
+            ? "eureka"
+            : poseKey === "pose_explaining"
+              ? "explaining"
+              : "sarcastic"
+    });
+  if (activeVisemeState && (activeVisemeState.isSpeaking || activeVisemeState.jawOpen >= 0.08)) {
+    drawAnimeVisemeMouth2D(ctx, {
+      x: mx,
+      y: my,
+      baseW: mw,
+      visemeState: activeVisemeState,
+      poseKey
+    });
   }
 
   // 3. Natural Periodic 2-Frame Eye Blink (~every 3.3s) OR Golden-Amber Eye Glint on dramatic voice peaks!
@@ -624,6 +631,20 @@ export function drawLiving2DAnimeHostCel(ctx, charImg, poseKey, x, y, drawW, dra
     }
   }
 
+  // 4. Calibrated 6-Expression Micro-Overlays (serious brows, eureka golden sparks, thinking dots, shock rays)
+  if (motionOpts?.expression) {
+    drawExpressionMicroOverlay(ctx, {
+      expression: motionOpts.expression,
+      lm,
+      ox,
+      oy,
+      drawW,
+      drawH,
+      step12,
+      voiceEnergy: clamp01(voiceEnergy)
+    });
+  }
+
   ctx.restore();
 }
 
@@ -671,6 +692,7 @@ export class MaouAnimeMappaEngine {
     this.prevPoseKey = "";
     this.prevCharImg = null;
     this.poseSwitchTimeSec = -10;
+    this.lastRenderTSec = -10;
     this.lastPoseImg = null;
     this.last2DTelemetry = null;
 
@@ -1569,7 +1591,11 @@ export class MaouAnimeMappaEngine {
     voiceEnergy = 0,
     options = {}
   ) {
-    const showCharacter = options?.showCharacter !== false;
+    const presenterState = options?.presenterState || null;
+    const showCharacter = presenterState
+      ? Boolean(presenterState.visible && presenterState.placement !== "hidden")
+      : options?.showCharacter !== false;
+    const isPipMode2d = Boolean(showCharacter && presenterState?.placement === "pip");
     const sceneRef = options?.scene || null;
     const forceCut = options?.forceCut || null; // "host" | "cutaway" (useful for testing/inspection)
     const W = this.width;
@@ -1594,26 +1620,33 @@ export class MaouAnimeMappaEngine {
       dur >= 3.3;
 
     // Alternating Cut A (Host) <-> Cut B (Full-Screen 9:16 Dark-Anime Cutaway) every ~2.6-3.2s!
+    // In Without-Presenter / Hidden / PiP mode, always show full-screen visual stage cleanly!
     let isCutawayBeat = false;
-    if (forceCut === "cutaway") {
+    if (!showCharacter || isPipMode2d) {
+      isCutawayBeat = true;
+    } else if (forceCut === "cutaway") {
       isCutawayBeat = true;
     } else if (forceCut === "host") {
       isCutawayBeat = false;
-    } else if (!showCharacter) {
-      isCutawayBeat = true;
     } else if (canAlternate) {
       const cutWindow = Math.max(2.4, Math.min(3.2, cutawayStart));
       const beatSlot = Math.floor(sceneElapsedSec / cutWindow);
       isCutawayBeat = beatSlot % 2 === 1;
     }
-    this.lastRenderedCut = isCutawayBeat ? "cutaway" : "host";
+    this.lastRenderedCut = isCutawayBeat ? (isPipMode2d ? "cutaway_pip" : "cutaway") : "host";
+
+    const dtRender = tSec - this.lastRenderTSec;
+    const isContinuousPlayback = dtRender > 0 && dtRender < 0.25;
+    this.lastRenderTSec = tSec;
 
     const cutPhaseKey = `${sceneKey}::${this.lastRenderedCut}`;
     if (this.activeSceneKey !== cutPhaseKey) {
-      if (this.activeSceneKey && this.satsuei?.supported) {
+      if (this.activeSceneKey && this.satsuei?.supported && isContinuousPlayback) {
         this.satsuei.capturePrevious(this.satsuei.canvas);
         this.transStartSec = tSec;
         this.activeTransStyle = bp.transitionStyle || (this.lastRenderedCut === "cutaway" ? "whip_cut" : "zoom_punch");
+      } else {
+        this.transStartSec = -10;
       }
       this.activeSceneKey = cutPhaseKey;
     }
@@ -1684,8 +1717,8 @@ export class MaouAnimeMappaEngine {
     }
 
     const vfxSet = new Set(Array.isArray(bp.sakugaVfx2d) ? bp.sakugaVfx2d : []);
-    const poseKey = resolveCanonicalPoseKey(bp.characterPose || "pose_default_smirk");
-    const isConflict = poseKey === "pose_shock_panic" || bp.satsueiMood === "sukuna_crimson";
+    const poseKey = resolveCanonicalPoseKey(presenterState?.poseKey || bp.characterPose || "pose_default_smirk");
+    const isConflict = poseKey === "pose_shock_panic" || presenterState?.expression === "shock" || bp.satsueiMood === "sukuna_crimson";
 
     // ========================================================================
     // PLANE 1 (HAIKEI OR FULL-SCREEN 9:16 CUTAWAY) & PLANE 2 (SOLID UNBROKEN KYARA CEL)
@@ -1696,17 +1729,67 @@ export class MaouAnimeMappaEngine {
 
     let showDarkHud = false;
     let hudPlacement = null;
+    let activeFocus2d = null;
+    let pointerOrigin2d = null;
     const gengaImg = this.getGengaImage(bp.gengaSvg);
 
+    const resolvedViseme2d =
+      options?.visemeState ||
+      evaluateAudioDrivenViseme({
+        text: sceneRef?.plainNarration || sceneRef?.narration || "",
+        sceneElapsedSec,
+        sceneDurationSec: dur,
+        liveVoiceEnergy: voiceEnergy,
+        emotion:
+          presenterState?.visemeEmotion ||
+          (poseKey === "pose_shock_panic"
+            ? "panic"
+            : poseKey === "pose_climax_domain"
+              ? "eureka"
+              : poseKey === "pose_explaining"
+                ? "explaining"
+                : "sarcastic")
+      });
+
     if (isCutawayBeat) {
-      // === CUT B: FULL-SCREEN 9:16 DARK-ANIME TECHNICAL CUTAWAY (ZERO WHITE BOX!) ===
+      // === CUT B: FULL-SCREEN DARK-ANIME TECHNICAL CUTAWAY (also used for Without-Presenter & PiP backdrop!) ===
       this.drawFullScreenDarkAnimeCutaway(hCtx, W, H, bp, camOffX, camOffY, camZoom, camTilt, tSec, step12, auraHex, isConflict);
+      activeFocus2d = {
+        x: W * 0.50,
+        y: H * 0.40,
+        normX: 0.50,
+        normY: 0.40,
+        label: String(presenterState?.focusTargetLabel || bp.gengaTitle || sceneRef?.componentLabel || "").trim().slice(0, 26),
+        source: "mappa_cutaway_center"
+      };
+      this.last2DTelemetry = {
+        characterAnchorId: this.characterAnchorId,
+        characterIdentityHash:
+          bp.characterConsistencyLock?.identityHash || sceneRef?.animationPlan?.characterIdentity?.identityHash || null,
+        poseKey,
+        presenterVisible: showCharacter,
+        presenterMode: presenterState?.mode || (showCharacter ? "with_presenter" : "without_presenter"),
+        presenterPlacement: showCharacter ? presenterState?.placement || "pip" : "hidden",
+        presenterScale: presenterState?.scale ?? 1.0,
+        presenterExpression: presenterState?.expression || "explaining",
+        presenterGesture: presenterState?.gesture || "idle_breathe",
+        focusPointerActive: false,
+        focusScreenPoint: activeFocus2d,
+        cutMode: this.lastRenderedCut,
+        viseme: {
+          activeViseme: resolvedViseme2d.activeViseme,
+          jawOpen: resolvedViseme2d.jawOpen,
+          mouthWidth: resolvedViseme2d.mouthWidth,
+          mouthHeight: resolvedViseme2d.mouthHeight,
+          syncSource: resolvedViseme2d.syncSource
+        }
+      };
     } else {
       // === CUT A: DRAMATIC HOST SHOT (LOCKED TO mc_default.jpg!) ===
       this.drawHaikeiLayer(hCtx, W, H, bp.haikeiBg || "shibuya_night", bp.customHaikeiUrl, camOffX, camOffY, camZoom, camTilt, moodCfg);
 
       if (vfxSet.has("domain_seal_2d")) {
-        this.draw2DDomainSeal(hCtx, W * 0.5 + camOffX * 0.65, H * 0.42 + camOffY * 0.65, W * 0.40, auraHex, step12);
+        this.draw2DDomainSeal(hCtx, W * 0.5 + camOffX * 0.65, H * 0.42 + camOffY * 0.65, Math.min(W, H) * 0.40, auraHex, step12);
       }
       if (vfxSet.has("cursed_flames_2d")) {
         this.draw2DCursedFlames(hCtx, W * 0.45 + camOffX * 0.75, H * 0.78, W * 0.60, H * 0.42, auraHex, step12);
@@ -1728,9 +1811,15 @@ export class MaouAnimeMappaEngine {
 
       // Smooth Cross-Pose Anticipation & Motion-Smear Tracking + Contextual Squash-and-Stretch
       if (this.currentPoseKey && this.currentPoseKey !== poseKey) {
-        this.prevPoseKey = this.currentPoseKey;
-        this.prevCharImg = this.lastPoseImg;
-        this.poseSwitchTimeSec = tSec;
+        if (isContinuousPlayback) {
+          this.prevPoseKey = this.currentPoseKey;
+          this.prevCharImg = this.lastPoseImg;
+          this.poseSwitchTimeSec = tSec;
+        } else {
+          this.prevPoseKey = "";
+          this.prevCharImg = null;
+          this.poseSwitchTimeSec = -10;
+        }
       }
       this.currentPoseKey = poseKey;
       const poseTransitionAlpha =
@@ -1740,12 +1829,131 @@ export class MaouAnimeMappaEngine {
       const animPlan = bp.animationPlan || sceneRef?.animationPlan || null;
       const activity2d = animPlan?.motionInstructions?.activity || (isConflict ? "panic_recoil" : "explain_present");
       const gazeTarget2d = animPlan?.facialExpression?.gazeTarget || "camera";
-      const kinematics2d = evaluate2DSakugaKinematics(activity2d, progress, step12, voiceEnergy, gazeTarget2d);
+      const sakugaKin = evaluate2DSakugaKinematics(activity2d, progress, step12, voiceEnergy, gazeTarget2d);
+      const presenterPlacement2d = presenterState?.placement || "auto";
+      const presenterScale2d = Number.isFinite(presenterState?.scale) ? presenterState.scale : 1.0;
+      const presenterKin = presenterState
+        ? evaluatePresenterGestureKinematics({
+            gesture: presenterState.gesture || "idle_breathe",
+            expression: presenterState.expression || "explaining",
+            placement: presenterPlacement2d === "auto" ? "left" : presenterPlacement2d,
+            tSec,
+            sceneElapsedSec,
+            voiceEnergy,
+            focusDirX: presenterPlacement2d === "right" ? -0.6 : 0.6,
+            focusDirY: -0.2
+          })
+        : null;
+      const kinematics2d = presenterKin
+        ? {
+            stretchY: Number((sakugaKin.stretchY * 0.5 + presenterKin.stretchY * 0.5).toFixed(4)),
+            squashX: Number((sakugaKin.squashX * 0.5 + presenterKin.squashX * 0.5).toFixed(4)),
+            offsetX: Number((sakugaKin.offsetX * 0.45 + presenterKin.offsetX * 0.55).toFixed(2)),
+            offsetY: Number((sakugaKin.offsetY * 0.45 + presenterKin.offsetY * 0.55).toFixed(2)),
+            leanRad: Number((sakugaKin.leanRad * 0.4 + presenterKin.leanRad * 0.6).toFixed(4)),
+            gazeShiftX: presenterKin.gazeShiftX,
+            gazeShiftY: presenterKin.gazeShiftY
+          }
+        : sakugaKin;
+
       const motionOpts = {
         kinematics: kinematics2d,
         poseTransitionAlpha,
         prevCharImg: this.prevCharImg,
-        prevPoseKey: this.prevPoseKey
+        prevPoseKey: this.prevPoseKey,
+        visemeState: resolvedViseme2d,
+        expression: presenterState?.expression || null,
+        narration: sceneRef?.plainNarration || sceneRef?.narration || "",
+        sceneElapsedSec,
+        sceneDurationSec: dur
+      };
+
+      kCtx.save();
+      kCtx.translate(camOffX, camOffY);
+      if (camTilt) {
+        kCtx.translate(W / 2, H / 2);
+        kCtx.rotate(camTilt);
+        kCtx.translate(-W / 2, -H / 2);
+      }
+
+      // Aspect-safe character scale (on 9:16 baseUnit===W preserving 100% original framing; on 16:9/1:1 keeps head unclipped!)
+      const aspect = W / Math.max(1, H);
+      const baseUnit = Math.min(W, H);
+      const portraitHeightCap = aspect > 1.15 ? H * 0.94 : H * 1.15;
+
+      let hostDrawX = W * 0.46;
+      let hostDrawY = H * 1.02;
+      let cw = baseUnit * 0.86 * presenterScale2d;
+      let ch = cw * 1.32;
+
+      if (layout === "dramatic_closeup_domain") {
+        cw = baseUnit * 0.94 * presenterScale2d;
+        ch = cw * 1.28;
+        hostDrawX = W * 0.50;
+      } else if (layout === "host_dark_hud_split" || layout === "hero_and_genga_split" || layout === "genga_hero_focus") {
+        cw = baseUnit * 0.78 * presenterScale2d;
+        ch = cw * 1.32;
+        hostDrawX = presenterPlacement2d === "right" ? W * 0.72 : W * 0.30;
+        if (gengaImg) {
+          showDarkHud = true;
+          hudPlacement = {
+            x: presenterPlacement2d === "right" ? W * 0.28 : W * 0.71,
+            y: H * 0.33,
+            size: baseUnit * 0.38
+          };
+        }
+      } else if (layout === "action_clash_diagonal") {
+        hCtx.save();
+        hCtx.fillStyle = "rgba(7, 8, 15, 0.50)";
+        hCtx.beginPath();
+        hCtx.moveTo(0, H * 0.44);
+        hCtx.lineTo(W, H * 0.34);
+        hCtx.lineTo(W, H * 0.38);
+        hCtx.lineTo(0, H * 0.48);
+        hCtx.closePath();
+        hCtx.fill();
+        hCtx.restore();
+
+        cw = baseUnit * 0.86 * presenterScale2d;
+        ch = cw * 1.28;
+        hostDrawX = W * 0.46;
+      }
+
+      // Honor explicit Sprint 2 placements (left / right / bottom_center) in 2D MAPPA!
+      if (presenterPlacement2d === "left") {
+        hostDrawX = aspect > 1.15 ? W * 0.26 : W * 0.32;
+      } else if (presenterPlacement2d === "right") {
+        hostDrawX = aspect > 1.15 ? W * 0.74 : W * 0.68;
+      } else if (presenterPlacement2d === "bottom_center") {
+        hostDrawX = W * 0.50;
+      }
+
+      if (ch > portraitHeightCap * presenterScale2d) {
+        const shrink = (portraitHeightCap * presenterScale2d) / ch;
+        cw *= shrink;
+        ch *= shrink;
+      }
+
+      this.draw2DAnimeCharacterCel(kCtx, charImg, poseKey, hostDrawX, hostDrawY, cw, ch, step12, voiceEnergy, false, motionOpts);
+      kCtx.restore();
+
+      const focusTargetX = hudPlacement
+        ? hudPlacement.x + camOffX * 0.4
+        : presenterPlacement2d === "right"
+          ? W * 0.28
+          : W * 0.72;
+      const focusTargetY = hudPlacement ? hudPlacement.y + camOffY * 0.4 : H * 0.38;
+      activeFocus2d = {
+        x: focusTargetX,
+        y: focusTargetY,
+        normX: Number((focusTargetX / Math.max(1, W)).toFixed(4)),
+        normY: Number((focusTargetY / Math.max(1, H)).toFixed(4)),
+        label: String(presenterState?.focusTargetLabel || bp.gengaTitle || sceneRef?.componentLabel || "").trim().slice(0, 26),
+        source: hudPlacement ? "mappa_genga_hud" : "mappa_stage_focus"
+      };
+      pointerOrigin2d = {
+        x: hostDrawX + (focusTargetX >= hostDrawX ? cw * 0.26 : -cw * 0.24),
+        y: hostDrawY - ch * 0.46
       };
 
       this.last2DTelemetry = {
@@ -1761,57 +1969,27 @@ export class MaouAnimeMappaEngine {
         offsetX: Number(kinematics2d.offsetX.toFixed(2)),
         offsetY: Number(kinematics2d.offsetY.toFixed(2)),
         gazeShiftX: Number(kinematics2d.gazeShiftX.toFixed(3)),
-        cutMode: this.lastRenderedCut
-      };
-
-      kCtx.save();
-      kCtx.translate(camOffX, camOffY);
-      if (camTilt) {
-        kCtx.translate(W / 2, H / 2);
-        kCtx.rotate(camTilt);
-        kCtx.translate(-W / 2, -H / 2);
-      }
-
-      if (layout === "dramatic_closeup_domain") {
-        // Full dramatic close-up Host climax — ZERO HUD card jumping over his face!
-        const cw = W * 0.94;
-        const ch = cw * 1.28;
-        this.draw2DAnimeCharacterCel(kCtx, charImg, poseKey, W * 0.5, H * 1.02, cw, ch, step12, voiceEnergy, false, motionOpts);
-      } else if (layout === "host_dark_hud_split" || layout === "hero_and_genga_split" || layout === "genga_hero_focus") {
-        // Host anchored cleanly bottom-left, optional sleek translucent dark-glass HUD strictly upper-right (NEVER over face!)
-        const cw = W * 0.78;
-        const ch = cw * 1.32;
-        this.draw2DAnimeCharacterCel(kCtx, charImg, poseKey, W * 0.30, H * 1.02, cw, ch, step12, voiceEnergy, false, motionOpts);
-        if (gengaImg) {
-          showDarkHud = true;
-          hudPlacement = { x: W * 0.71, y: H * 0.33, size: W * 0.38 };
+        presenterVisible: true,
+        presenterMode: presenterState?.mode || "with_presenter",
+        presenterPlacement: presenterPlacement2d,
+        presenterScale: presenterScale2d,
+        presenterExpression: presenterState?.expression || "explaining",
+        presenterGesture: presenterState?.gesture || "auto",
+        focusPointerActive: false,
+        focusScreenPoint: activeFocus2d,
+        cutMode: this.lastRenderedCut,
+        viseme: {
+          activeViseme: resolvedViseme2d.activeViseme,
+          jawOpen: resolvedViseme2d.jawOpen,
+          mouthWidth: resolvedViseme2d.mouthWidth,
+          mouthHeight: resolvedViseme2d.mouthHeight,
+          syncSource: resolvedViseme2d.syncSource
         }
-      } else if (layout === "action_clash_diagonal") {
-        hCtx.save();
-        hCtx.fillStyle = "rgba(7, 8, 15, 0.50)";
-        hCtx.beginPath();
-        hCtx.moveTo(0, H * 0.44);
-        hCtx.lineTo(W, H * 0.34);
-        hCtx.lineTo(W, H * 0.38);
-        hCtx.lineTo(0, H * 0.48);
-        hCtx.closePath();
-        hCtx.fill();
-        hCtx.restore();
-
-        const cw = W * 0.86;
-        const ch = cw * 1.28;
-        this.draw2DAnimeCharacterCel(kCtx, charImg, poseKey, W * 0.46, H * 1.02, cw, ch, step12, voiceEnergy, false, motionOpts);
-      } else {
-        // Primary dramatic Host hero framing (clean full-frame anime composition without clutter box!)
-        const cw = W * 0.86;
-        const ch = cw * 1.32;
-        this.draw2DAnimeCharacterCel(kCtx, charImg, poseKey, W * 0.46, H * 1.02, cw, ch, step12, voiceEnergy, false, motionOpts);
-      }
-      kCtx.restore();
+      };
     }
 
     // ========================================================================
-    // PLANE 3: FOREGROUND ATMOSPHERE + MASKED DARK-GLASS HUD + SAFE SFX (IN FRONT OF KYARA!)
+    // PLANE 3: FOREGROUND ATMOSPHERE + MASKED DARK-GLASS HUD + PIP/POINTER + SAFE SFX
     // ========================================================================
     // Strictly hide HUD during Impact Frames so ZERO black inverted boxes ever appear!
     if (showDarkHud && hudPlacement && gengaImg && !isImpactFlash && impactIntensity < 0.30) {
@@ -1828,6 +2006,104 @@ export class MaouAnimeMappaEngine {
         sceneElapsedSec,
         isConflict
       );
+    }
+
+    // Picture-in-Picture Maou Overlay on Foreground Plane (for 2D MAPPA PiP mode!)
+    if (isPipMode2d && !isImpactFlash) {
+      if (!this.charCache.has(poseKey) && this.rawCharCache.has(poseKey)) {
+        this.charCache.set(poseKey, chromaKeyAnimeCel(this.rawCharCache.get(poseKey)));
+      }
+      const keyedPipImg = this.charCache.get(poseKey) || this.charCache.get("pose_default_smirk");
+      const pipLayout = computePresenterLayoutRect({
+        placement: "pip",
+        scale: presenterState?.scale ?? 1.0,
+        canvasW: W,
+        canvasH: H,
+        imgAspect: 1.333
+      });
+      const px = pipLayout.pipX;
+      const py = pipLayout.pipY;
+      const sz = pipLayout.pipSize;
+      const rr = Math.round(sz * 0.16);
+
+      if (presenterState?.showFocusPointer && activeFocus2d) {
+        drawDynamicFocusPointer(fCtx, {
+          fromX: activeFocus2d.x < px ? px : px + sz,
+          fromY: py + sz * 0.46,
+          targetX: activeFocus2d.x,
+          targetY: activeFocus2d.y,
+          label: activeFocus2d.label,
+          tSec,
+          voiceEnergy,
+          accentHex: presenterState?.profile?.pointerHex || "#fbbf24",
+          canvasW: W,
+          canvasH: H
+        });
+        if (this.last2DTelemetry) this.last2DTelemetry.focusPointerActive = true;
+      }
+
+      fCtx.save();
+      fCtx.beginPath();
+      fCtx.roundRect ? fCtx.roundRect(px, py, sz, sz, rr) : fCtx.rect(px, py, sz, sz);
+      fCtx.fillStyle = "#0b0d16";
+      fCtx.fill();
+      fCtx.clip();
+
+      const bgGrad = fCtx.createRadialGradient(px + sz * 0.5, py + sz * 0.42, sz * 0.08, px + sz * 0.5, py + sz * 0.5, sz * 0.72);
+      bgGrad.addColorStop(0, presenterState?.profile?.auraInner || "rgba(225, 29, 72, 0.34)");
+      bgGrad.addColorStop(1, "#090a0f");
+      fCtx.fillStyle = bgGrad;
+      fCtx.fillRect(px, py, sz, sz);
+
+      if (keyedPipImg) {
+        const psw = keyedPipImg.width || keyedPipImg.naturalWidth || 720;
+        const psh = keyedPipImg.height || keyedPipImg.naturalHeight || 960;
+        const pipCharW = Math.round(sz * 1.18);
+        const pipCharH = Math.round(pipCharW * (psh / Math.max(1, psw)));
+        const faceCenterX = poseKey === "pose_explaining" ? px + sz * 0.625 : px + sz * 0.50;
+        const pipBottomY = Math.round(py + sz * 0.46 + pipCharH * 0.67);
+        const pipKin = evaluatePresenterGestureKinematics({
+          gesture: presenterState?.gesture || "explain_point",
+          expression: presenterState?.expression || "explaining",
+          placement: "pip",
+          tSec,
+          sceneElapsedSec,
+          voiceEnergy
+        });
+        drawLiving2DAnimeHostCel(fCtx, keyedPipImg, poseKey, faceCenterX, pipBottomY, pipCharW, pipCharH, step12, voiceEnergy, false, {
+          kinematics: { ...pipKin, offsetX: pipKin.offsetX * 0.25, offsetY: pipKin.offsetY * 0.25 },
+          visemeState: resolvedViseme2d,
+          expression: presenterState?.expression || "explaining",
+          narration: sceneRef?.plainNarration || sceneRef?.narration || ""
+        });
+      }
+      fCtx.restore();
+
+      fCtx.save();
+      fCtx.beginPath();
+      fCtx.roundRect ? fCtx.roundRect(px, py, sz, sz, rr) : fCtx.rect(px, py, sz, sz);
+      const bGrad = fCtx.createLinearGradient(px, py, px + sz, py + sz);
+      bGrad.addColorStop(0, "#e11d48");
+      bGrad.addColorStop(0.55, "#f59e0b");
+      bGrad.addColorStop(1, "#e11d48");
+      fCtx.strokeStyle = bGrad;
+      fCtx.lineWidth = 2.6 + voiceEnergy * 1.2;
+      fCtx.stroke();
+      fCtx.restore();
+    } else if (showCharacter && presenterState?.showFocusPointer && pointerOrigin2d && activeFocus2d && !isImpactFlash) {
+      drawDynamicFocusPointer(fCtx, {
+        fromX: pointerOrigin2d.x,
+        fromY: pointerOrigin2d.y,
+        targetX: activeFocus2d.x,
+        targetY: activeFocus2d.y,
+        label: activeFocus2d.label,
+        tSec,
+        voiceEnergy,
+        accentHex: presenterState?.profile?.pointerHex || "#fbbf24",
+        canvasW: W,
+        canvasH: H
+      });
+      if (this.last2DTelemetry) this.last2DTelemetry.focusPointerActive = true;
     }
 
     this.drawForegroundAtmosphere(fCtx, W, H, tSec, autoLight.highlightTint, autoLight.lightDir, camOffX, camOffY);

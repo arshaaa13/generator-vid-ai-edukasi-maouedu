@@ -26,6 +26,7 @@ export const ALLOWED_ACTIVITIES = new Set([
   "pour_mix",
   "operate_build",
   "jump_leap",
+  "squat_hold",
   "sit_observe",
   "inspect_observe",
   "panic_recoil",
@@ -235,6 +236,19 @@ export const ACTIVITY_TEMPLATES = Object.freeze({
     ]
   },
 
+  squat_hold: {
+    activity: "squat_hold",
+    summary: "Karakter melakukan squat biomekanis penuh: lutut menekuk dalam, pinggul turun stabil, tulang belakang seimbang, telapak kaki rata di lantai, lalu berdiri kembali.",
+    locomotion: { type: "idle", startOffset: [0.0, 0, -0.45], endOffset: [0.0, 0, -0.45], speedNorm: 0 },
+    interaction: { contactType: "none", attachSocket: null, objectReaction: "idle", massKg: 0 },
+    steps: [
+      { id: "stance_prepare", label: "1. Membuka kuda-kuda & menurunkan pusat gravitasi", startPct: 0.0, endPct: 0.16, pose: "squat_prep", ikMode: "none", fingerCurl: 0.18 },
+      { id: "descend_squat", label: "2. Menekuk lutut & pinggul dalam dengan tulang belakang netral", startPct: 0.16, endPct: 0.45, pose: "squat_down", ikMode: "none", fingerCurl: 0.15 },
+      { id: "hold_balanced_squat", label: "3. Menahan keseimbangan jongkok penuh dengan kaki rata menapak", startPct: 0.45, endPct: 0.76, pose: "squat_bottom", ikMode: "none", fingerCurl: 0.18 },
+      { id: "rise_recover", label: "4. Mendorong tungkai kembali ke posisi berdiri tegak", startPct: 0.76, endPct: 1.0, pose: "squat_rise", ikMode: "none", fingerCurl: 0.22 }
+    ]
+  },
+
   sit_observe: {
     activity: "sit_observe",
     summary: "Karakter menekuk lutut duduk/berjongkok dekat panggung untuk mengobservasi detail lalu berdiri kembali.",
@@ -343,6 +357,7 @@ export function inferActivityFromScene(scene = {}) {
   if (action === "push") return "push_slide";
   if (action === "drop") return "drop_release";
   if (action === "jump") return "jump_leap";
+  if (action === "squat") return "squat_hold";
   if (action === "sit") return "sit_observe";
 
   if (/\b(minum|teguk|gelas|cangkir|kopi|teh|cup_mug)\b/.test(text) && /\b(ambil|mengambil|pegang|memegang|angkat|mengangkat|minum|teguk|coba|seduh)\b/.test(text)) {
@@ -365,6 +380,9 @@ export function inferActivityFromScene(scene = {}) {
   }
   if (/\b(lompat|melompat|loncat|meloncat)\b/.test(text)) {
     return "jump_leap";
+  }
+  if (/\b(squat|jongkok dalam|berjongkok dalam|latihan jongkok)\b/.test(text)) {
+    return "squat_hold";
   }
   if (/\b(duduk|jongkok|berjongkok|rebah)\b/.test(text)) {
     return "sit_observe";

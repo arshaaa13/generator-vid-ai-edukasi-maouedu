@@ -91,6 +91,29 @@
 
       <!-- Always-Visible Interactive 7-Stage Prompt-to-Video Workflow Strip -->
       <div class="workflow-strip" id="workflowStrip" aria-label="Alur Kerja Prompt ke Video MP4"></div>
+
+      <!-- Sprint 4: Compact Project Management Strip & Draft Recovery Banner -->
+      <div class="project-bar-strip" id="projectBarStrip" aria-label="Pengelolaan Proyek MaouEdu">
+        <div class="proj-bar-left">
+          <span class="proj-bar-label">📁 Proyek:</span>
+          <strong class="proj-active-name" id="activeProjectNameLabel">Draft Baru</strong>
+          <button type="button" class="presenter-mini-btn" id="renameActiveProjectBtn" title="Ganti nama proyek aktif">✏️</button>
+          <span class="proj-status-pill state-idle" id="projectSaveStatusPill">⚪ Siap menyimpan</span>
+        </div>
+        <div class="proj-bar-actions">
+          <button type="button" class="btn btn-secondary btn-sm hidden" id="syncProjectsBtn" title="Sinkronkan ulang draft lokal ke Supabase Cloud">🔄 Sinkronkan Cloud</button>
+          <button type="button" class="btn btn-gold btn-sm" id="saveProjectBtn" title="Simpan proyek & seluruh editan timeline saat ini">💾 Simpan Proyek</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="openProjectsModalBtn" title="Buka daftar proyek, buat baru, ganti nama, atau hapus proyek">📂 Kelola Proyek</button>
+        </div>
+      </div>
+
+      <div class="resume-draft-banner hidden" id="resumeDraftBanner" role="status">
+        <span id="resumeDraftText">Draft terakhir tersedia untuk dilanjutkan.</span>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button type="button" class="btn btn-gold btn-sm" id="resumeDraftBtn">↩️ Lanjutkan Draft Terakhir</button>
+          <button type="button" class="presenter-mini-btn" id="dismissDraftBtn" title="Tutup pemberitahuan">✕</button>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -225,6 +248,66 @@
             <input type="checkbox" id="toggleMcOverlay" checked />
             <span>👑 <strong>Karakter Anime MC Raja Iblis</strong> (tampil di layar)</span>
           </label>
+          <div class="presenter-control-card" id="presenterControlCard">
+            <div class="presenter-card-header">
+              <span class="presenter-card-title">🎭 Kontrol Presenter Maou</span>
+              <div style="display:flex;align-items:center;gap:5px;">
+                <span class="presenter-context-badge" id="presenterSceneContextBadge">Global Semua Scene</span>
+                <button type="button" class="presenter-mini-btn hidden" id="presenterResetSceneAutoBtn" title="Kembalikan pengaturan presenter scene ini ke rekomendasi AI">↺ AI</button>
+              </div>
+            </div>
+            <div class="presenter-mode-pills" role="group" aria-label="Mode Presenter Maou">
+              <button type="button" class="presenter-mode-pill active" data-presenter-mode="with_presenter" aria-pressed="true">Dengan</button>
+              <button type="button" class="presenter-mode-pill" data-presenter-mode="without_presenter" aria-pressed="false">Tanpa</button>
+              <button type="button" class="presenter-mode-pill" data-presenter-mode="per_scene" aria-pressed="false">Per-Scene</button>
+            </div>
+            <div class="presenter-controls-grid" id="presenterControlsGrid">
+              <label class="presenter-field">
+                <span>Posisi</span>
+                <select id="presenterPlacementSelect">
+                  <option value="auto">Auto AI</option>
+                  <option value="left">Kiri</option>
+                  <option value="right">Kanan</option>
+                  <option value="bottom_center">Tengah Bawah</option>
+                  <option value="pip">Picture-in-Picture</option>
+                  <option value="hidden">Sembunyi</option>
+                </select>
+              </label>
+              <label class="presenter-field">
+                <span>Ekspresi</span>
+                <select id="presenterExpressionSelect">
+                  <option value="auto">Auto AI</option>
+                  <option value="smirk">😏 Smirk</option>
+                  <option value="explaining">☝️ Explaining</option>
+                  <option value="serious">⚔️ Serious</option>
+                  <option value="shock">⚡ Shock</option>
+                  <option value="eureka">👑 Eureka</option>
+                  <option value="thinking">🤔 Thinking</option>
+                </select>
+              </label>
+              <label class="presenter-field">
+                <span>Gestur</span>
+                <select id="presenterGestureSelect">
+                  <option value="auto">Auto AI</option>
+                  <option value="idle_breathe">Idle Natural</option>
+                  <option value="explain_point">Tunjuk Objek</option>
+                  <option value="emphasize_hand">Penekanan</option>
+                  <option value="lean_inspect">Condong Inspeksi</option>
+                  <option value="shock_recoil">Recoil Kaget</option>
+                  <option value="eureka_rise">Klimaks Bangkit</option>
+                  <option value="thinking_tilt">Miring Berpikir</option>
+                </select>
+              </label>
+              <label class="presenter-field">
+                <span>Skala <strong id="presenterScaleValue">100%</strong></span>
+                <input type="range" id="presenterScaleInput" min="55" max="145" step="5" value="100" />
+              </label>
+              <label class="toggle-item presenter-pointer-toggle">
+                <input type="checkbox" id="togglePresenterFocusPointer" checked />
+                <span>🎯 <strong>Focus Pointer Dinamis</strong> (lacak objek 2D/3D)</span>
+              </label>
+            </div>
+          </div>
           <label class="toggle-item">
             <input type="checkbox" id="toggleYellowSubtitles" checked />
             <span>💬 <strong>Subtitle Highlight</strong> (kotak warna khas VT)</span>
@@ -345,6 +428,75 @@
       <div id="sceneListContainer" class="scene-list"></div>
     </section>
   </main>
+
+  <!-- Sprint 3: Visual Multi-Track Timeline Editor & Manual Creative Control Dock -->
+  <section class="timeline-dock" id="timelineDock" aria-label="Visual Multi-Track Timeline Editor">
+    <div class="tl-toolbar">
+      <div class="tl-toolbar-group">
+        <span class="tl-brand-title">🎬 Multi-Track Timeline Editor</span>
+        <span class="badge badge-gold" id="timelineSummaryBadge">Belum ada proyek</span>
+        <span class="tl-timecode" id="timelineTimecode">00:00.00 / 00:00.00 • Scene #0</span>
+      </div>
+
+      <div class="tl-toolbar-group tl-transport-group">
+        <button type="button" class="btn btn-secondary btn-sm" id="timelineStartBtn" title="Ke Awal Timeline (00:00)">⏮</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="timelinePrevSceneBtn" title="Scene Sebelumnya">◀</button>
+        <button type="button" class="btn btn-crimson btn-sm" id="timelinePlayBtn" title="Putar / Jeda dari posisi Playhead">▶ Putar</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="timelineNextSceneBtn" title="Scene Berikutnya">▶</button>
+        <span class="tl-divider"></span>
+        <button type="button" class="btn btn-secondary btn-sm" id="timelineAddSceneBtn" title="Tambah Scene Baru">+ Scene</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="timelineDupSceneBtn" title="Duplikat Scene Aktif">⧉ Duplikat</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="timelineMoveLeftBtn" title="Geser Scene ke Kiri">⬅</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="timelineMoveRightBtn" title="Geser Scene ke Kanan">➡</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="timelineDelSceneBtn" title="Hapus Scene Aktif">🗑</button>
+      </div>
+
+      <div class="tl-toolbar-group">
+        <button type="button" class="btn btn-gold btn-sm" id="timelineAiArrangeBtn" title="Susun ulang durasi, kamera, transisi, Maou & subtitle secara otomatis oleh AI (tetap bisa diedit manual)">✨ Susun Timeline AI</button>
+        <div class="tl-zoom-box" title="Zoom Timeline (50% - 300%)">
+          <button type="button" class="presenter-mini-btn" id="timelineZoomOutBtn">−</button>
+          <input type="range" id="timelineZoomInput" min="50" max="300" step="10" value="100" />
+          <button type="button" class="presenter-mini-btn" id="timelineZoomInBtn">＋</button>
+          <span id="timelineZoomValue">100%</span>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="timelineCollapseBtn">▼ Lipat</button>
+      </div>
+    </div>
+
+    <div class="tl-workspace" id="timelineWorkspace">
+      <div class="tl-tracks-shell">
+        <div class="tl-track-labels" aria-hidden="true">
+          <div class="tl-label-ruler">⏱️ WAKTU</div>
+          <div class="tl-label-row">🎬 Scene &amp; Urutan</div>
+          <div class="tl-label-row">🎥 Kamera &amp; Aksi</div>
+          <div class="tl-label-row">👑 Presenter Maou</div>
+          <div class="tl-label-row">🔊 Audio &amp; Wave</div>
+          <div class="tl-label-row">💬 Subtitle &amp; Teks</div>
+          <div class="tl-label-row tl-label-trans">✨ Transisi</div>
+        </div>
+
+        <div class="tl-tracks-scroll" id="timelineTracksScroll">
+          <div class="tl-ruler" id="timelineRuler" title="Klik atau seret untuk scrubbing playhead real-time"></div>
+          <div class="tl-tracks-canvas">
+            <div class="tl-playhead" id="timelinePlayheadLine">
+              <div class="tl-playhead-head"></div>
+            </div>
+            <div class="tl-tracks-body" id="timelineTracksBody"></div>
+          </div>
+        </div>
+      </div>
+
+      <aside class="tl-inspector" aria-label="Manual Creative Inspector">
+        <div class="tl-insp-tabs" role="tablist">
+          <button type="button" class="tl-insp-tab active" data-tl-tab="scene">🎬 Scene</button>
+          <button type="button" class="tl-insp-tab" data-tl-tab="camera">🎥 Kamera</button>
+          <button type="button" class="tl-insp-tab" data-tl-tab="presenter">👑 Maou</button>
+          <button type="button" class="tl-insp-tab" data-tl-tab="audio">🔊 Audio</button>
+        </div>
+        <div class="tl-insp-body" id="timelineInspectorBody"></div>
+      </aside>
+    </div>
+  </section>
 
   <!-- API & Voice Settings Modal -->
   <div class="modal-backdrop hidden" id="settingsModal">
@@ -677,6 +829,30 @@
       <div class="modal-footer">
         <button class="btn btn-secondary" id="refreshAiBrainBtn">🔄 Refresh</button>
         <button class="btn btn-secondary" id="closeAiBrainFooterBtn">Tutup</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sprint 4: Project Manager Modal (Create / Load / Rename / Delete / Cloud Sync) -->
+  <div class="modal-backdrop hidden" id="projectsModal">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h3>📂 Pengelola Proyek MaouEdu (Supabase Cloud + LocalStorage Fallback)</h3>
+        <button class="btn-close" id="closeProjectsModalBtn">✕</button>
+      </div>
+      <div class="modal-body" style="max-height:74vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
+        <div class="proj-create-row">
+          <input type="text" id="newProjectTitleInput" placeholder="Judul proyek baru (cth: Eksperimen Tekanan Udara Eps 2)..." maxlength="160" />
+          <button type="button" class="btn btn-crimson" id="createNewProjectBtn">✨ Proyek Baru</button>
+        </div>
+
+        <div class="proj-search-row">
+          <input type="text" id="projectsSearchInput" placeholder="🔍 Cari judul atau topik proyek..." />
+          <button type="button" class="btn btn-secondary btn-sm" id="modalSyncPendingBtn" title="Sinkronkan ulang semua draft lokal tertunda ke Supabase">🔄 Sinkronkan Semua</button>
+        </div>
+
+        <div class="proj-modal-status hidden" id="projectsModalStatusBox"></div>
+        <div class="proj-list" id="projectsListContainer"></div>
       </div>
     </div>
   </div>

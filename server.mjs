@@ -28,6 +28,14 @@ import {
   registerCatalog3DAsset
 } from "./lib/supabase/assets-3d.js";
 import {
+  createVideoProject,
+  deleteVideoProject,
+  getVideoProject,
+  listVideoProjects,
+  renameVideoProject,
+  saveVideoProject
+} from "./lib/supabase/projects.js";
+import {
   evaluateSceneWithDirectorGate,
   evolveDirectorPlaybook,
   fetchActiveDirectorContext,
@@ -114,7 +122,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "OPTIONS") {
     res.writeHead(204, {
       "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
       "Access-Control-Allow-Headers": "Content-Type, X-Access-Pin, X-Bridge-Secret"
     });
     return res.end();
@@ -437,6 +445,77 @@ const server = http.createServer(async (req, res) => {
           requestedFrom: body?.requestedFrom || body?.requested_from || "api_manual"
         });
         return sendJson(res, 200, queued);
+      }
+    }
+
+    if (pathname === "/api/projects" || pathname === "/api/projects/") {
+      const auth = verifyAccessPin(req);
+      if (!auth.ok) return sendJson(res, auth.status, { ok: false, error: auth.error });
+
+      if (req.method === "GET") {
+        const id = parsedUrl.searchParams.get("id") || parsedUrl.searchParams.get("clientProjectId") || "";
+        if (id) {
+          const got = await getVideoProject(id);
+          return sendJson(res, got.status || 200, got);
+        }
+        const includeArchived = parsedUrl.searchParams.get("includeArchived") === "1";
+        const limit = Number(parsedUrl.searchParams.get("limit") || 50);
+        const search = parsedUrl.searchParams.get("q") || parsedUrl.searchParams.get("search") || "";
+        const listed = await listVideoProjects({ includeArchived, limit, search });
+        return sendJson(res, listed.status || 200, listed);
+      }
+
+      if (req.method === "POST") {
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch {
+          return sendJson(res, 400, { ok: false, error: "Payload JSON tidak valid." });
+        }
+        const action = String(body?.action || "create").trim().toLowerCase();
+        if (action === "rename") {
+          const r = await renameVideoProject(body?.id || body?.clientProjectId, body?.title);
+          return sendJson(res, r.status || 200, r);
+        }
+        if (action === "delete") {
+          const d = await deleteVideoProject(body?.id || body?.clientProjectId, { confirmed: Boolean(body?.confirmed) });
+          return sendJson(res, d.status || 200, d);
+        }
+        if (action === "save" || action === "sync") {
+          const s = await saveVideoProject(body?.id || body?.clientProjectId, body);
+          return sendJson(res, s.status || 200, s);
+        }
+        const c = await createVideoProject(body);
+        return sendJson(res, c.status || 201, c);
+      }
+
+      if (req.method === "PATCH") {
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch {
+          return sendJson(res, 400, { ok: false, error: "Payload JSON tidak valid." });
+        }
+        const action = String(body?.action || "save").trim().toLowerCase();
+        const r =
+          action === "rename"
+            ? await renameVideoProject(body?.id || body?.clientProjectId, body?.title)
+            : await saveVideoProject(body?.id || body?.clientProjectId, body);
+        return sendJson(res, r.status || 200, r);
+      }
+
+      if (req.method === "DELETE") {
+        let body = {};
+        try {
+          body = await readJsonBody(req);
+        } catch {}
+        const id = parsedUrl.searchParams.get("id") || parsedUrl.searchParams.get("clientProjectId") || body?.id || body?.clientProjectId || "";
+        const confirmed =
+          parsedUrl.searchParams.get("confirm") === "1" ||
+          parsedUrl.searchParams.get("confirmed") === "true" ||
+          Boolean(body?.confirmed);
+        const d = await deleteVideoProject(id, { confirmed });
+        return sendJson(res, d.status || 200, d);
       }
     }
 
