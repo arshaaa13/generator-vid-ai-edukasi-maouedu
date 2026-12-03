@@ -41,10 +41,11 @@
         <span class="dot gpu-offline" id="gpuStatusDot"></span>
         <span id="gpuStatusPillLabel">GPU LoRA: Mengecek...</span>
       </div>
-      <div class="voice-pill" id="voiceStatusPill" title="ElevenLabs Voice ID: nPczCjzI2devNBz1zQrb">
+      <div class="voice-pill" id="voiceStatusPill" title="Klik untuk melihat Panel Diagnostik TTS & Riwayat Provider">
         <span class="dot" id="voiceStatusDot"></span>
         <span id="voiceStatusLabel">Mode Suara Cowok Siap</span>
       </div>
+      <button class="btn btn-secondary btn-sm tts-diag-top-btn hidden" id="openTtsDiagnosticsBtn" type="button" title="Buka Panel Diagnostik TTS Lengkap">🔍 Detail Error</button>
       <button class="btn btn-secondary" id="openAiBrainBtn" title="AI Brain (Playbook Berversi, Learned Mistakes Anti-Aneh, VT Ingestor & Rollback)">🧠 AI Brain (<span id="aiBrainVersionLabel">v1</span>)</button>
       <button class="btn btn-secondary" id="openWorkflowBtn" title="Lihat jalan kerjanya dari Prompt sampai jadi Video MP4">🗺️ Alur Kerja</button>
       <button class="btn btn-secondary" id="openCharacterBibleBtn">👑 Character Bible</button>
@@ -453,6 +454,7 @@
 
       <div class="tl-toolbar-group">
         <button type="button" class="btn btn-gold btn-sm" id="timelineAiArrangeBtn" title="Susun ulang durasi, kamera, transisi, Maou & subtitle secara otomatis oleh AI (tetap bisa diedit manual)">✨ Susun Timeline AI</button>
+        <button type="button" class="btn btn-sm" id="timelineQcInspectBtn" title="Jalankan Native Animation Quality Control (Motion, Visual, Karakter, Kamera & Audio Sync)">🔬 QC Animasi</button>
         <div class="tl-zoom-box" title="Zoom Timeline (50% - 300%)">
           <button type="button" class="presenter-mini-btn" id="timelineZoomOutBtn">−</button>
           <input type="range" id="timelineZoomInput" min="50" max="300" step="10" value="100" />
@@ -853,6 +855,38 @@
 
         <div class="proj-modal-status hidden" id="projectsModalStatusBox"></div>
         <div class="proj-list" id="projectsListContainer"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MaouEdu TTS Reliability & Complete Error Diagnostics Modal -->
+  <div class="modal-backdrop hidden" id="ttsDiagnosticsModal">
+    <div class="modal modal-wide tts-diag-modal">
+      <div class="modal-header">
+        <h3>🎙️ Diagnostik Suara MaouEdu (TTS Reliability &amp; Fallback)</h3>
+        <button class="btn-close" id="closeTtsDiagnosticsBtn" type="button">✕</button>
+      </div>
+      <div class="modal-body tts-diag-body">
+        <div class="tts-diag-toolbar">
+          <div class="tts-diag-tabs" id="ttsDiagHistoryTabs"></div>
+          <div class="tts-diag-actions">
+            <button type="button" class="btn btn-gold btn-sm" id="ttsDiagCopyLogBtn">📋 Salin Log</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="ttsDiagClearBtn">🧹 Bersihkan</button>
+          </div>
+        </div>
+        <div class="tts-diag-copy-fb hidden" id="ttsDiagCopyFeedback"></div>
+
+        <div class="tts-diag-summary-grid" id="ttsDiagSummaryGrid"></div>
+
+        <div class="tts-diag-section">
+          <div class="tts-diag-section-title">📝 Ringkasan &amp; Detail Error Lengkap (Utuh / Tanpa Pemotongan)</div>
+          <pre class="tts-diag-multiline tts-diag-main-pre" id="ttsDiagFullErrorPre">Belum ada aktivitas TTS.</pre>
+        </div>
+
+        <div class="tts-diag-section">
+          <div class="tts-diag-section-title">🧭 Riwayat Percobaan Semua Provider (Gagal, Retry, Fallback &amp; Berhasil)</div>
+          <div class="tts-diag-attempts-list" id="ttsDiagAttemptsList"></div>
+        </div>
       </div>
     </div>
   </div>

@@ -16,6 +16,7 @@
 import { CANONICAL_HUMANOID_BONES } from "./humanoid-skeleton.js";
 import { blendCanonicalPoses } from "./humanoid-motion-library.js";
 import { solveTwoBoneArmIK, solveDualArmIK } from "./physics-kinematics.js";
+import { clampCanonicalBoneLimits, sanitizeIkTargetAgainstBody } from "./character-animation-foundation.js";
 
 function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v));
@@ -28,10 +29,11 @@ function clamp(v, min, max) {
 export function applyCanonicalPoseToSkinnedRig(rig, targetPose, options = {}) {
   if (!rig?.bones || !targetPose) return targetPose;
   const blendAlpha = clamp(Number(options.blendAlpha ?? 1.0), 0.08, 1.0);
-  const pose =
+  const blended =
     blendAlpha < 0.999 && rig._lastCanonicalPose
       ? blendCanonicalPoses(rig._lastCanonicalPose, targetPose, blendAlpha)
       : targetPose;
+  const pose = options.skipLimits ? blended : clampCanonicalBoneLimits(blended);
 
   const { bones, offsets } = rig;
   for (const name of CANONICAL_HUMANOID_BONES) {
@@ -72,13 +74,28 @@ export function applyProceduralBodyAdjustments(rig, options = {}) {
   const wkAmp = Number(options.wkAmp) || 1.0;
   const breath = Math.sin(tSec * 3.1 * workerEnergy) * 0.016 * wkAmp;
 
-  // Distribute subtle chest expansion / breathing across Spine & Chest
+  // Distribute subtle chest expansion / breathing & coordinated neck/head stabilization!
   if (bones.spine && !options.skipBreathing) {
     bones.spine.rotation.x += breath * 0.45;
   }
   if (bones.chest && !options.skipBreathing) {
     bones.chest.rotation.x += breath * 0.75;
-    bones.chest.rotation.y += Math.sin(tSec * 2.2 * workerEnergy) * 0.025 * wkAmp;
+    bones.chest.rotation.y += Math.sin(tSec * 2.2 * workerEnergy) * 0.028 * wkAmp;
+  }
+  if (bones.neck && !options.skipBreathing) {
+    bones.neck.rotation.x -= breath * 0.48; // Natural cervical counter-balance so gaze stays steady while breathing!
+    if (Number.isFinite(options.headLeadYaw)) {
+      bones.neck.rotation.y = clamp(bones.neck.rotation.y + options.headLeadYaw * 0.42, -0.52, 0.52);
+    }
+    if (Number.isFinite(options.headLeadPitch)) {
+      bones.neck.rotation.x = clamp(bones.neck.rotation.x + options.headLeadPitch * 0.35, -0.48, 0.52);
+    }
+  }
+  if (bones.head && Number.isFinite(options.headLeadYaw)) {
+    bones.head.rotation.y = clamp(bones.head.rotation.y + options.headLeadYaw * 0.58, -0.75, 0.75);
+  }
+  if (bones.head && Number.isFinite(options.headTiltBias)) {
+    bones.head.rotation.z = clamp(bones.head.rotation.z + options.headTiltBias * 0.55, -0.36, 0.36);
   }
 
   // Automatic clavicle elevation & protraction coupled to upper-arm pose!
@@ -105,8 +122,9 @@ export function applyProceduralBodyAdjustments(rig, options = {}) {
 /**
  * Helper: zero-gimbal orthonormal quaternion bone orientation for UpperArm + Forearm IK.
  */
-export function applyArmIKBasis(THREE, upperArmBone, lowerArmBone, ikRes) {
+export function applyArmIKBasis(THREE, upperArmBone, lowerArmBone, ikRes, blendAlpha = 1.0) {
   if (!upperArmBone || !ikRes) return;
+  const a = clamp(Number(blendAlpha ?? 1.0), 0.12, 1.0);
   if (ikRes.upperBasis && typeof THREE.Matrix4 === "function" && typeof THREE.Quaternion === "function") {
     const { xAxis, yAxis, zAxis } = ikRes.upperBasis;
     const m = new THREE.Matrix4().makeBasis(
@@ -114,13 +132,26 @@ export function applyArmIKBasis(THREE, upperArmBone, lowerArmBone, ikRes) {
       new THREE.Vector3(yAxis[0], yAxis[1], yAxis[2]),
       new THREE.Vector3(zAxis[0], zAxis[1], zAxis[2])
     );
-    const q = new THREE.Quaternion().setFromRotationMatrix(m);
-    upperArmBone.rotation.setFromQuaternion(q, "XYZ");
+    const qTarget = new THREE.Quaternion().setFromRotationMatrix(m);
+    if (a < 0.999) {
+      const qCur = new THREE.Quaternion().setFromEuler(upperArmBone.rotation);
+      qCur.slerp(qTarget, a);
+      upperArmBone.rotation.setFromQuaternion(qCur, "XYZ");
+    } else {
+      upperArmBone.rotation.setFromQuaternion(qTarget, "XYZ");
+    }
+  } else if (a < 0.999) {
+    upperArmBone.rotation.set(
+      upperArmBone.rotation.x + (ikRes.shoulderRotX - upperArmBone.rotation.x) * a,
+      upperArmBone.rotation.y + (ikRes.shoulderRotY - upperArmBone.rotation.y) * a,
+      upperArmBone.rotation.z + (ikRes.shoulderRotZ - upperArmBone.rotation.z) * a
+    );
   } else {
     upperArmBone.rotation.set(ikRes.shoulderRotX, ikRes.shoulderRotY, ikRes.shoulderRotZ);
   }
   if (lowerArmBone) {
-    lowerArmBone.rotation.set(ikRes.elbowRotX, 0, 0);
+    const nextElbow = a < 0.999 ? lowerArmBone.rotation.x + (ikRes.elbowRotX - lowerArmBone.rotation.x) * a : ikRes.elbowRotX;
+    lowerArmBone.rotation.set(nextElbow, 0, 0);
   }
 }
 
@@ -149,10 +180,23 @@ export function solveSkinnedSingleArmIK(THREE, rig, options = {}) {
   const parentSpaceObj = clavBone || rig.chest;
   if (!upperBone || !parentSpaceObj) return { reachedTarget: false };
 
+  // Anti-penetration torso/head capsule guard: ensures hand target never clips into chest or head!
+  const safeTargetInfo = options.skipBodyClamp
+    ? { targetWorld, clampedBodyPenetration: false }
+    : sanitizeIkTargetAgainstBody(targetWorld, {
+        rootX: rig.root?.position?.x || 0,
+        rootY: rig.root?.position?.y || 0,
+        rootZ: rig.root?.position?.z || 0,
+        rootYaw: rig.root?.rotation?.y || 0,
+        torsoRadius: options.torsoRadius ?? 0.21,
+        headRadius: options.headRadius ?? 0.235
+      });
+  const effectiveTarget = safeTargetInfo.targetWorld;
+
   // Subtle clavicle protraction/elevation toward the 3D world target BEFORE solving arm IK!
   if (clavBone && clavicleFollow > 0 && rig.chest) {
     rig.root.updateMatrixWorld?.(true);
-    const inChest = new THREE.Vector3(targetWorld[0], targetWorld[1], targetWorld[2]);
+    const inChest = new THREE.Vector3(effectiveTarget[0], effectiveTarget[1], effectiveTarget[2]);
     rig.chest.worldToLocal?.(inChest);
     const dx = inChest.x - sideSign * 0.25;
     const dy = inChest.y - 0.135;
@@ -168,7 +212,7 @@ export function solveSkinnedSingleArmIK(THREE, rig, options = {}) {
   }
 
   rig.root.updateMatrixWorld?.(true);
-  const localTarget = new THREE.Vector3(targetWorld[0], targetWorld[1], targetWorld[2]);
+  const localTarget = new THREE.Vector3(effectiveTarget[0], effectiveTarget[1], effectiveTarget[2]);
   parentSpaceObj.worldToLocal?.(localTarget);
 
   const shoulderPos = [upperBone.position.x, upperBone.position.y, upperBone.position.z];
@@ -181,11 +225,11 @@ export function solveSkinnedSingleArmIK(THREE, rig, options = {}) {
     elbowHint
   });
 
-  applyArmIKBasis(THREE, upperBone, lowerBone, ikRes);
+  applyArmIKBasis(THREE, upperBone, lowerBone, ikRes, options.ikBlendAlpha ?? 1.0);
   if (handBone && wristEuler) {
     handBone.rotation.set(wristEuler[0] || 0, wristEuler[1] || 0, wristEuler[2] || 0);
   }
-  return ikRes;
+  return { ...ikRes, clampedBodyPenetration: safeTargetInfo.clampedBodyPenetration };
 }
 
 /**
@@ -212,7 +256,8 @@ export function solveSkinnedDualArmIK(THREE, rig, options = {}) {
     lowerLen,
     elbowHint: options.leftElbowHint || [-0.62, -0.45, -0.64],
     wristEuler: leftWristEuler,
-    clavicleFollow
+    clavicleFollow,
+    ikBlendAlpha: options.ikBlendAlpha ?? 1.0
   });
   const rightIk = solveSkinnedSingleArmIK(THREE, rig, {
     side: "right",
@@ -221,7 +266,8 @@ export function solveSkinnedDualArmIK(THREE, rig, options = {}) {
     lowerLen,
     elbowHint: options.rightElbowHint || [0.62, -0.45, -0.64],
     wristEuler: rightWristEuler,
-    clavicleFollow
+    clavicleFollow,
+    ikBlendAlpha: options.ikBlendAlpha ?? 1.0
   });
 
   // Also compute analytical weight-compensation telemetry via solveDualArmIK

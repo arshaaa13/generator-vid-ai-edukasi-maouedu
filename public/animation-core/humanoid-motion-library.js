@@ -17,7 +17,11 @@ export const SUPPORTED_HUMANOID_CLIPS = Object.freeze([
   "carry",
   "push",
   "reach",
-  "sit"
+  "sit",
+  "inspect",
+  "point_explain",
+  "panic",
+  "celebrate"
 ]);
 
 function clamp(v, min, max) {
@@ -121,44 +125,48 @@ export function evaluateHumanoidClip(clipName = "idle", params = {}) {
     const lKneeBend = Math.max(0, Math.sin(ph - 0.52)) * kneeAmp + (isRun ? 0.14 : 0.06) * s;
     const rKneeBend = Math.max(0, Math.sin(ph + Math.PI - 0.52)) * kneeAmp + (isRun ? 0.14 : 0.06) * s;
 
-    // Legs: hip drive + dynamic knee flexion + heel-strike / toe-off ankle & forefoot roll!
-    pose.leftUpperLeg = [-lSwing * strideAmp - (isRun ? 0.10 : 0.03) * s, 0, 0.02];
-    pose.rightUpperLeg = [-rSwing * strideAmp - (isRun ? 0.10 : 0.03) * s, 0, -0.02];
+    // Legs: hip drive + dynamic knee flexion + stance-flat ankle & forefoot roll!
+    pose.leftUpperLeg = [-lSwing * strideAmp - (isRun ? 0.10 : 0.03) * s, 0, 0.025];
+    pose.rightUpperLeg = [-rSwing * strideAmp - (isRun ? 0.10 : 0.03) * s, 0, -0.025];
     pose.leftLowerLeg = [lKneeBend, 0, 0];
     pose.rightLowerLeg = [rKneeBend, 0, 0];
 
-    const lAnkle = lSwing > 0 ? -0.18 * lSwing * s : 0.28 * (-lSwing) * s;
-    const rAnkle = rSwing > 0 ? -0.18 * rSwing * s : 0.28 * (-rSwing) * s;
-    pose.leftFoot = [lAnkle, 0, 0];
-    pose.rightFoot = [rAnkle, 0, 0];
-    pose.leftToes = [Math.max(0, -lSwing) * (isRun ? 0.42 : 0.26) * s, 0, 0];
-    pose.rightToes = [Math.max(0, -rSwing) * (isRun ? 0.42 : 0.26) * s, 0, 0];
+    // Counter-rotate stance ankle so sole stays flat & planted during mid-stance, rolling cleanly through toe-off!
+    const lStanceFlat = lSwing <= 0.15 ? -(pose.leftUpperLeg[0] + pose.leftLowerLeg[0]) * 0.55 : -0.18 * lSwing * s;
+    const rStanceFlat = rSwing <= 0.15 ? -(pose.rightUpperLeg[0] + pose.rightLowerLeg[0]) * 0.55 : -0.18 * rSwing * s;
+    pose.leftFoot = [clamp(lStanceFlat + Math.max(0, -lSwing) * 0.16 * s, -0.45, 0.42), 0, 0];
+    pose.rightFoot = [clamp(rStanceFlat + Math.max(0, -rSwing) * 0.16 * s, -0.45, 0.42), 0, 0];
+    pose.leftToes = [Math.max(0, -lSwing) * (isRun ? 0.44 : 0.28) * s, 0, 0];
+    pose.rightToes = [Math.max(0, -rSwing) * (isRun ? 0.44 : 0.28) * s, 0, 0];
 
-    // Coordinated pelvis yaw + OPPOSING thoracic spine/chest counter-rotation (eliminates robotic stiffness!)
-    const hipYaw = Math.sin(ph) * (isRun ? 0.16 : 0.09) * s;
-    const hipSway = Math.cos(ph) * (isRun ? 0.06 : 0.035) * s;
-    const leanFwd = (isRun ? 0.24 : 0.08) * s;
-    pose.hips = [leanFwd * 0.35, hipYaw, hipSway];
-    pose.spine = [leanFwd * 0.35, -hipYaw * 0.55, -hipSway * 0.6];
-    pose.chest = [leanFwd * 0.30, -hipYaw * 0.72, -hipSway * 0.4];
-    pose.neck = [-leanFwd * 0.45, hipYaw * 0.25, 0];
-    pose.head = [-leanFwd * 0.25, hipYaw * 0.18, 0];
+    // Coordinated pelvis yaw + LATERAL WEIGHT SHIFT over stance foot + opposing spine/chest counter-rotation!
+    const hipYaw = Math.sin(ph) * (isRun ? 0.17 : 0.11) * s;
+    const hipSway = Math.cos(ph) * (isRun ? 0.068 : 0.042) * s;
+    const lateralWeightX = -Math.sin(ph) * (isRun ? 0.042 : 0.032) * s; // Shifts pelvis center-of-mass over planted foot!
+    const leanFwd = (isRun ? 0.24 : 0.085) * s;
+    pose.hips = [leanFwd * 0.34, hipYaw, hipSway];
+    pose.spine = [leanFwd * 0.34, -hipYaw * 0.62, -hipSway * 0.65];
+    pose.chest = [leanFwd * 0.32, -hipYaw * 0.85, -hipSway * 0.45];
+    pose.neck = [-leanFwd * 0.42, hipYaw * 0.26, -hipSway * 0.22];
+    pose.head = [-leanFwd * 0.22, hipYaw * 0.20, 0];
 
-    // Clavicles follow opposing shoulder swing + subtle natural drop on stance (+rotZ elevates right, -rotZ elevates left)
-    pose.leftClavicle = [0, -lSwing * (isRun ? 0.14 : 0.07) * s, 0.04];
-    pose.rightClavicle = [0, -rSwing * (isRun ? 0.14 : 0.07) * s, -0.04];
+    // Clavicles follow opposing shoulder swing + natural stance-side drop
+    pose.leftClavicle = [0, -lSwing * (isRun ? 0.16 : 0.09) * s, 0.045 - hipSway * 0.5];
+    pose.rightClavicle = [0, -rSwing * (isRun ? 0.16 : 0.09) * s, -0.045 - hipSway * 0.5];
 
-    // Opposing arm swing (left arm opposes left leg!) + athletic elbow flex + relaxed wrist trail
-    pose.leftUpperArm = [lSwing * armAmp - (isRun ? 0.18 : 0.06) * s, 0, -0.10 - (isRun ? 0.05 : 0.02)];
-    pose.rightUpperArm = [rSwing * armAmp - (isRun ? 0.18 : 0.06) * s, 0, 0.10 + (isRun ? 0.05 : 0.02)];
-    pose.leftLowerArm = [-(isRun ? 1.18 : 0.36) * s - Math.max(0, -lSwing) * (isRun ? 0.48 : 0.34) * s, 0, 0.06];
-    pose.rightLowerArm = [-(isRun ? 1.18 : 0.36) * s - Math.max(0, -rSwing) * (isRun ? 0.48 : 0.34) * s, 0, -0.06];
-    pose.leftHand = [lSwing * 0.14 * s, 0, -0.05];
-    pose.rightHand = [rSwing * 0.14 * s, 0, 0.05];
+    // Opposing arm swing + phase-lagged forearm & wrist secondary follow-through (eliminates wooden pendulum!)
+    const lLag = Math.sin(ph - 0.52);
+    const rLag = Math.sin(ph + Math.PI - 0.52);
+    pose.leftUpperArm = [lSwing * armAmp - (isRun ? 0.18 : 0.06) * s, 0, -0.10 - (isRun ? 0.05 : 0.025)];
+    pose.rightUpperArm = [rSwing * armAmp - (isRun ? 0.18 : 0.06) * s, 0, 0.10 + (isRun ? 0.05 : 0.025)];
+    pose.leftLowerArm = [-(isRun ? 1.18 : 0.38) * s - Math.max(0, -lLag) * (isRun ? 0.50 : 0.38) * s, 0, 0.06];
+    pose.rightLowerArm = [-(isRun ? 1.18 : 0.38) * s - Math.max(0, -rLag) * (isRun ? 0.50 : 0.38) * s, 0, -0.06];
+    pose.leftHand = [lLag * 0.22 * s, 0, -0.06];
+    pose.rightHand = [rLag * 0.22 * s, 0, 0.06];
 
     const doubleBounce = Math.abs(Math.sin(ph)) * (isRun ? 0.065 : 0.022) * s;
     pose.allowAirborne = isRun && doubleBounce > 0.032;
-    pose.hipsOffset = [0, calcHipOffsetY(pose, metrics, isRun ? doubleBounce * 0.55 : 0), 0];
+    pose.hipsOffset = [lateralWeightX, calcHipOffsetY(pose, metrics, isRun ? doubleBounce * 0.55 : 0), 0];
     pose.fingerCurlLeft = isRun ? 0.72 : 0.24;
     pose.fingerCurlRight = isRun ? 0.72 : 0.24;
     return pose;
@@ -423,28 +431,159 @@ export function evaluateHumanoidClip(clipName = "idle", params = {}) {
     return pose;
   }
 
-  // Default: "idle" — natural organic breathing across spine/chest, gentle weight shift, soft knees!
+  if (clipName === "inspect") {
+    const wkAmp = clamp(Number(params.wkAmp ?? 1.0), 0.5, 1.6);
+    const vEnergy = clamp(Number(params.voiceEnergy ?? 0), 0, 1);
+    const examine = Math.sin(tSec * 3.2 * intensity);
+    const nod = Math.cos(tSec * 2.4 * intensity);
+    const weightX = Math.sin(tSec * 1.45 * intensity) * 0.026 * wkAmp;
+    pose.leftUpperLeg = [-0.10, 0.04, 0.04];
+    pose.rightUpperLeg = [-0.04, -0.03, -0.03];
+    pose.leftLowerLeg = [0.18, 0, 0];
+    pose.rightLowerLeg = [0.08, 0, 0];
+    pose.leftFoot = [-0.08, 0, 0];
+    pose.rightFoot = [-0.04, 0, 0];
+    pose.hips = [0.24 + examine * 0.04 * wkAmp, 0.14 + Math.sin(tSec * 1.8) * 0.05, weightX * 0.8];
+    pose.spine = [0.14 + examine * 0.025 * wkAmp, -0.08, -weightX * 0.5];
+    pose.chest = [0.10 + nod * 0.02 * wkAmp, -0.10 + examine * 0.04, 0];
+    pose.neck = [-0.12 + vEnergy * 0.03, 0.06, 0.04 * Math.sin(tSec * 1.9)];
+    pose.head = [0.18 + vEnergy * 0.04, examine * 0.20 * wkAmp, 0.12 * Math.sin(tSec * 1.9)];
+    pose.leftClavicle = [0, 0.06, 0.04];
+    pose.rightClavicle = [0, -0.14, 0.06];
+    pose.leftUpperArm = [-0.34, 0.04, -0.34];
+    pose.leftLowerArm = [-0.98, 0, 0.32];
+    pose.leftHand = [0.10, 0, -0.08];
+    pose.rightUpperArm = [-1.26 + examine * 0.22 * wkAmp, 0.16, 0.08];
+    pose.rightLowerArm = [-0.46 + nod * 0.20 * wkAmp, 0, -0.06];
+    pose.rightHand = [-0.12 + Math.sin(tSec * 3.2 - 0.5) * 0.14, 0, 0.05];
+    pose.hipsOffset = [weightX, calcHipOffsetY(pose, metrics, 0), 0];
+    pose.fingerCurlLeft = 0.28;
+    pose.fingerCurlRight = 0.22;
+    return pose;
+  }
+
+  if (clipName === "point_explain") {
+    const wkAmp = clamp(Number(params.wkAmp ?? 1.0), 0.5, 1.6);
+    const vEnergy = clamp(Number(params.voiceEnergy ?? 0), 0, 1);
+    const w = Math.sin(tSec * 5.0 * Math.sqrt(intensity));
+    const wAnt = Math.cos(tSec * 5.0 * Math.sqrt(intensity));
+    const wLag = Math.sin(tSec * 5.0 * Math.sqrt(intensity) - 0.55);
+    const kneeBounce = Math.min(0.62, (0.5 + 0.5 * Math.sin(tSec * 4.4 * Math.sqrt(intensity))) * 0.24 * wkAmp);
+    const jHip = -kneeBounce * 0.65;
+    const jKnee = kneeBounce * 1.25;
+    const weightX = Math.sin(tSec * 2.1) * 0.028 * wkAmp;
+    pose.leftUpperLeg = [jHip, 0.04, 0.03];
+    pose.rightUpperLeg = [jHip * 0.85, -0.04, -0.03];
+    pose.leftLowerLeg = [jKnee, 0, 0];
+    pose.rightLowerLeg = [jKnee * 0.85, 0, 0];
+    pose.leftFoot = [-(jHip + jKnee), 0, 0];
+    pose.rightFoot = [-(jHip + jKnee) * 0.85, 0, 0];
+    pose.hips = [0.06 + w * 0.03 * wkAmp, -0.22 + Math.sin(tSec * 1.9) * 0.05, weightX * 0.7];
+    pose.spine = [0.04 + vEnergy * 0.03, 0.12, -weightX * 0.5];
+    pose.chest = [0.03 + wAnt * 0.025 * wkAmp, 0.14 + w * 0.04, 0];
+    pose.neck = [-0.02 + vEnergy * 0.03, -0.06, 0];
+    pose.head = [0.08 + w * 0.05 * wkAmp + vEnergy * 0.05, -0.10 + Math.sin(tSec * 2.2) * 0.14 * wkAmp, 0.04 * Math.sin(tSec * 1.7)];
+    pose.leftClavicle = [0, 0.08, -0.04];
+    pose.rightClavicle = [0, -0.16, 0.10];
+    pose.rightUpperArm = [-1.18 + w * 0.16 * wkAmp, -0.22, 0.42];
+    pose.rightLowerArm = [-0.28 + wAnt * 0.14 * wkAmp - vEnergy * 0.12, 0, -0.08];
+    pose.rightHand = [-0.14 + wLag * 0.16 + vEnergy * 0.08, 0, 0.06];
+    pose.leftUpperArm = [-0.72 - wAnt * 0.26 * wkAmp, 0.10, -0.18];
+    pose.leftLowerArm = [-0.88 + w * 0.30 * wkAmp, 0, 0.14];
+    pose.leftHand = [0.12 - wLag * 0.12, 0, -0.06];
+    pose.hipsOffset = [weightX, calcHipOffsetY(pose, metrics, 0), 0];
+    pose.fingerCurlLeft = 0.32;
+    pose.fingerCurlRight = 0.18;
+    return pose;
+  }
+
+  if (clipName === "panic") {
+    const wkAmp = clamp(Number(params.wkAmp ?? 1.0), 0.5, 1.6);
+    const shiver = Math.sin(tSec * 15 * Math.sqrt(intensity));
+    pose.leftUpperLeg = [-0.24, 0.05, 0.05];
+    pose.rightUpperLeg = [-0.20, -0.05, -0.05];
+    pose.leftLowerLeg = [0.40, 0, 0];
+    pose.rightLowerLeg = [0.34, 0, 0];
+    pose.leftFoot = [-0.16, 0, 0];
+    pose.rightFoot = [-0.14, 0, 0];
+    pose.hips = [-0.20 + shiver * 0.04, shiver * 0.14 * wkAmp, shiver * 0.04];
+    pose.spine = [-0.08, -shiver * 0.06, 0];
+    pose.chest = [-0.06 + shiver * 0.03, -shiver * 0.05, 0];
+    pose.neck = [0.10, shiver * 0.08, 0];
+    pose.head = [-0.08, Math.sin(tSec * 12) * 0.32 * wkAmp, shiver * 0.09];
+    pose.leftClavicle = [0, 0.10, -0.22];
+    pose.rightClavicle = [0, -0.10, 0.22];
+    pose.leftUpperArm = [-1.52 + shiver * 0.08 * wkAmp, 0.26, -0.68];
+    pose.rightUpperArm = [-1.52 - shiver * 0.08 * wkAmp, -0.26, 0.68];
+    pose.leftLowerArm = [-1.44 + shiver * 0.08, 0, 0.62];
+    pose.rightLowerArm = [-1.44 - shiver * 0.08, 0, -0.62];
+    pose.leftHand = [0.22, 0, 0.12];
+    pose.rightHand = [0.22, 0, -0.12];
+    pose.hipsOffset = [shiver * 0.014, calcHipOffsetY(pose, metrics, 0), 0];
+    pose.fingerCurlLeft = 0.68;
+    pose.fingerCurlRight = 0.68;
+    return pose;
+  }
+
+  if (clipName === "celebrate") {
+    const wkAmp = clamp(Number(params.wkAmp ?? 1.0), 0.5, 1.6);
+    const jumpPhase = tSec * 7.8 * Math.sqrt(intensity);
+    const jump = Math.abs(Math.sin(jumpPhase));
+    const crouch = Math.max(0, -Math.cos(jumpPhase * 2)) * 0.28 + 0.12;
+    const pump = Math.sin(jumpPhase);
+    const pumpLag = Math.cos(jumpPhase - 0.35);
+    const weightX = Math.sin(tSec * 3.8) * 0.032 * wkAmp;
+    pose.allowAirborne = true;
+    pose.leftUpperLeg = [-crouch, 0.06, 0.06];
+    pose.rightUpperLeg = [-crouch * 0.92, -0.06, -0.06];
+    pose.leftLowerLeg = [crouch * 1.75, 0, 0];
+    pose.rightLowerLeg = [crouch * 1.62, 0, 0];
+    pose.leftFoot = [-crouch * 0.68 + jump * 0.22, 0, 0];
+    pose.rightFoot = [-crouch * 0.62 + jump * 0.22, 0, 0];
+    pose.hips = [-0.05, Math.sin(tSec * 3.8) * 0.22 * wkAmp, weightX * 0.6];
+    pose.spine = [-0.04, -Math.sin(tSec * 3.8) * 0.12 * wkAmp, -weightX * 0.4];
+    pose.chest = [-0.05 + jump * 0.04, -Math.sin(tSec * 3.8) * 0.10 * wkAmp, 0];
+    pose.neck = [-0.06, 0, 0];
+    pose.head = [-0.12, Math.sin(tSec * 3.2) * 0.18 * wkAmp, Math.sin(tSec * 4.2) * 0.07];
+    pose.leftClavicle = [0, 0.05, -0.24 - jump * 0.08];
+    pose.rightClavicle = [0, -0.05, 0.24 + jump * 0.08];
+    pose.leftUpperArm = [-2.68 + pump * 0.22 * wkAmp, 0, -0.44];
+    pose.rightUpperArm = [-2.68 - pump * 0.22 * wkAmp, 0, 0.44];
+    pose.leftLowerArm = [-0.26 + pumpLag * 0.18, 0, 0.10];
+    pose.rightLowerArm = [-0.26 - pumpLag * 0.18, 0, -0.10];
+    pose.leftHand = [pump * 0.18, 0, -0.08];
+    pose.rightHand = [-pump * 0.18, 0, 0.08];
+    pose.hipsOffset = [weightX, calcHipOffsetY(pose, metrics, jump * 0.15 * wkAmp), 0];
+    pose.fingerCurlLeft = 0.90;
+    pose.fingerCurlRight = 0.90;
+    return pose;
+  }
+
+  // Default: "idle" — natural organic breathing across spine/chest, genuine lateral weight shift, soft knees!
   const breath = Math.sin(tSec * 2.6 * intensity);
   const weightSway = Math.sin(tSec * 1.3 * intensity);
-  const softKnee = 0.08 + Math.max(0, breath) * 0.04;
-  pose.leftUpperLeg = [-softKnee * 0.55, 0.03, 0.03];
-  pose.rightUpperLeg = [-softKnee * 0.45, -0.03, -0.03];
+  const lateralShiftX = weightSway * 0.026;
+  const softKnee = 0.09 + Math.max(0, breath) * 0.04;
+  pose.leftUpperLeg = [-softKnee * 0.55, 0.03, 0.035];
+  pose.rightUpperLeg = [-softKnee * 0.45, -0.03, -0.035];
   pose.leftLowerLeg = [softKnee, 0, 0];
   pose.rightLowerLeg = [softKnee * 0.85, 0, 0];
   pose.leftFoot = [-softKnee * 0.45, 0, 0];
   pose.rightFoot = [-softKnee * 0.40, 0, 0];
 
-  pose.hips = [0.02, weightSway * 0.04, weightSway * 0.02];
-  pose.spine = [0.02 + breath * 0.015, weightSway * 0.03, -weightSway * 0.015];
-  pose.chest = [0.015 + breath * 0.022, -weightSway * 0.02, 0];
+  pose.hips = [0.02, weightSway * 0.045, weightSway * 0.022];
+  pose.spine = [0.02 + breath * 0.016, weightSway * 0.035, -weightSway * 0.018];
+  pose.chest = [0.015 + breath * 0.024, -weightSway * 0.030, -weightSway * 0.010];
   pose.neck = [0.02 - breath * 0.012, weightSway * 0.03, 0];
-  pose.head = [0.04, weightSway * 0.05, Math.sin(tSec * 1.1) * 0.02];
-  pose.leftClavicle = [0, 0.02, breath * 0.025];
-  pose.rightClavicle = [0, -0.02, -breath * 0.025];
+  pose.head = [0.04, weightSway * 0.055, Math.sin(tSec * 1.1) * 0.024];
+  pose.leftClavicle = [0, 0.02, -breath * 0.028];
+  pose.rightClavicle = [0, -0.02, breath * 0.028];
   pose.leftUpperArm = [-0.14 + breath * 0.03, 0, -0.14];
   pose.rightUpperArm = [-0.16 - breath * 0.03, 0, 0.14];
   pose.leftLowerArm = [-0.36, 0, 0.08];
   pose.rightLowerArm = [-0.38, 0, -0.08];
-  pose.hipsOffset = [0, calcHipOffsetY(pose, metrics, 0), 0];
+  pose.leftHand = [Math.sin(tSec * 1.3 - 0.6) * 0.06, 0, -0.04];
+  pose.rightHand = [-Math.sin(tSec * 1.3 - 0.6) * 0.06, 0, 0.04];
+  pose.hipsOffset = [lateralShiftX, calcHipOffsetY(pose, metrics, 0), 0];
   return pose;
 }

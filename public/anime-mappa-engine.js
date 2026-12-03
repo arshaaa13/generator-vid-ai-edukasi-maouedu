@@ -9,6 +9,8 @@
 
 import { MappaSatsuei2DWebGL } from "/video-engine/mappa-satsuei-2d-webgl.js";
 import { drawAnimeVisemeMouth2D, evaluateAudioDrivenViseme } from "/animation-core/viseme-lipsync.js";
+import { evaluateAdvanced2DMotion } from "/animation-core/character-animation-foundation.js";
+import { evaluateNaturalBlink } from "/animation-core/facial-animation-engine.js";
 import {
   drawExpressionMicroOverlay,
   drawDynamicFocusPointer,
@@ -342,107 +344,19 @@ function drawRoundedRectPath(ctx, x, y, w, h, r) {
 }
 
 // ============================================================================
-// CONTEXTUAL 2D SAKUGA KINEMATICS (Volume-Preserving Squash-Stretch, Stride & Gaze)
+// CONTEXTUAL 2D SAKUGA KINEMATICS (Phase 1: Keyframe Splines, Anticipation, Follow-Through & Volume Lock)
 // ============================================================================
-export function evaluate2DSakugaKinematics(activity = "explain_present", progress = 0, step12 = 0, voiceEnergy = 0, gazeTarget = "camera") {
-  const p = clamp01(progress);
-  const v = clamp01(voiceEnergy);
-  let stretchY = 1.0;
-  let offsetX = 0;
-  let offsetY = 0;
-  let leanRad = 0;
-
-  if (activity === "walk_approach" || activity === "run_urgent") {
-    const isRun = activity === "run_urgent";
-    const cadence = isRun ? 9.2 : 5.8;
-    const bounce = Math.abs(Math.sin(step12 * cadence));
-    offsetX = -26 + p * 38;
-    offsetY = -bounce * (isRun ? 14 : 9);
-    stretchY = 0.984 + bounce * (isRun ? 0.042 : 0.028);
-    leanRad = isRun ? 0.042 : 0.022;
-  } else if (
-    activity === "pickup_drink" ||
-    activity === "pickup_inspect" ||
-    activity === "operate_build" ||
-    activity === "pour_mix"
-  ) {
-    if (p < 0.25) {
-      // Anticipation dip before reaching
-      const u = p / 0.25;
-      const dip = Math.sin(u * Math.PI);
-      stretchY = 1.0 - dip * 0.026;
-      offsetY = dip * 6.5;
-      leanRad = u * 0.018;
-    } else if (p < 0.62) {
-      // Reach & grasp extension
-      const u = (p - 0.25) / 0.37;
-      stretchY = 1.0 + Math.sin(u * Math.PI) * 0.022;
-      offsetX = Math.sin(u * Math.PI * 0.85) * 14;
-      offsetY = -Math.sin(u * Math.PI) * 5;
-      leanRad = 0.018 + Math.sin(u * Math.PI) * 0.024;
-    } else {
-      // Lift / inspect / settle
-      const u = (p - 0.62) / 0.38;
-      stretchY = 1.012 - u * 0.012;
-      offsetX = (1 - u) * 8;
-      offsetY = -(1 - u) * 6;
-      leanRad = (1 - u) * 0.016;
-    }
-  } else if (activity === "push_slide") {
-    const pushCurve = Math.sin(Math.min(1, p * 1.25) * Math.PI * 0.5);
-    stretchY = 0.980 + Math.sin(step12 * 4.5) * 0.008;
-    offsetX = -18 + pushCurve * 34;
-    offsetY = 4.5;
-    leanRad = 0.045 * pushCurve;
-  } else if (activity === "panic_recoil") {
-    if (p < 0.24) {
-      const u = p / 0.24;
-      stretchY = u < 0.45 ? 0.952 : 1.036;
-      offsetX = -Math.sin(u * Math.PI * 0.5) * 16;
-      offsetY = u < 0.45 ? 8 : -7;
-      leanRad = -0.032;
-    } else {
-      stretchY = 1.0 + Math.sin(step12 * 14) * 0.008;
-      offsetX = -12 + Math.sin(step12 * 18) * 2.2;
-      leanRad = -0.018;
-    }
-  } else if (activity === "celebrate_victory" || activity === "jump_leap") {
-    if (p < 0.20) {
-      const u = p / 0.20;
-      stretchY = 1.0 - Math.sin(u * Math.PI) * 0.038;
-      offsetY = Math.sin(u * Math.PI) * 9;
-    } else if (p < 0.58) {
-      const u = (p - 0.20) / 0.38;
-      const arc = Math.sin(u * Math.PI);
-      stretchY = 1.0 + arc * 0.040;
-      offsetY = -arc * 18;
-    } else {
-      stretchY = 1.0 + Math.sin(step12 * 3.5) * 0.012;
-    }
-  } else {
-    // explain_present / inspect_observe: speech-accented weight shift
-    offsetX = Math.sin(step12 * 1.15) * 4.5;
-    leanRad = v * 0.014;
-  }
-
-  let gazeShiftX = 0;
-  let gazeShiftY = 0;
-  if (gazeTarget === "target_object" || gazeTarget === "object") {
-    gazeShiftX = 0.13;
-    gazeShiftY = 0.06;
-  } else if (gazeTarget === "hand_mouth") {
-    gazeShiftX = 0.05;
-    gazeShiftY = 0.11;
-  } else if (gazeTarget === "floor_hazard") {
-    gazeShiftX = 0.08;
-    gazeShiftY = 0.14;
-  } else {
-    gazeShiftX = Math.sin(step12 * 0.9) * 0.04;
-    gazeShiftY = Math.cos(step12 * 0.7) * 0.025;
-  }
-
-  const squashX = 1.0 / Math.sqrt(Math.max(0.85, Math.min(1.18, stretchY)));
-  return { stretchY, squashX, offsetX, offsetY, leanRad, gazeShiftX, gazeShiftY };
+export function evaluate2DSakugaKinematics(activity = "explain_present", progress = 0, step12 = 0, voiceEnergy = 0, gazeTarget = "camera", extraOpts = null) {
+  return evaluateAdvanced2DMotion({
+    activity,
+    progress,
+    step12,
+    voiceEnergy,
+    gazeTarget,
+    poseTransitionAlpha: extraOpts?.poseTransitionAlpha ?? 1.0,
+    expression: extraOpts?.expression || "explaining",
+    focusScreenNorm: extraOpts?.focusScreenNorm || null
+  });
 }
 
 // ============================================================================
@@ -471,26 +385,30 @@ export function drawLiving2DAnimeHostCel(ctx, charImg, poseKey, x, y, drawW, dra
     gazeShiftX: 0,
     gazeShiftY: 0
   };
+  // Strict Volume-Preserving Pose-to-Pose Anticipation & Damped Follow-Through (keeps exact Maou proportions!)
   const transAlpha = motionOpts?.poseTransitionAlpha !== undefined ? clamp01(motionOpts.poseTransitionAlpha) : 1.0;
-  // Anime anticipation dip when switching between poses (0..1)
   const transDip = transAlpha < 1.0 ? Math.sin(transAlpha * Math.PI) : 0.0;
-  const finalScaleY = breatheScaleY * kin.stretchY * (1.0 - transDip * 0.028);
-  const finalScaleX = (flipX ? -1 : 1) * kin.squashX * (1.0 + transDip * 0.018);
+  const transOvershoot = transAlpha < 1.0 && transAlpha > 0.55 ? Math.sin(((transAlpha - 0.55) / 0.45) * Math.PI) * 0.014 : 0.0;
+  const rawScaleY = breatheScaleY * kin.stretchY * (1.0 - transDip * 0.024 + transOvershoot);
+  const clampedScaleY = Math.max(0.945, Math.min(1.055, rawScaleY));
+  const finalScaleY = clampedScaleY;
+  const finalScaleX = (flipX ? -1 : 1) * (1.0 / Math.sqrt(clampedScaleY)); // True sy * sx^2 = 1.0 volume preservation!
 
   ctx.save();
-  ctx.translate(x + kin.offsetX, y + breatheY + kin.offsetY + transDip * 5.0);
+  ctx.translate(x + kin.offsetX, y + breatheY + kin.offsetY + transDip * 4.5 - transOvershoot * 180);
   ctx.rotate(subtlePivot + kin.leanRad);
   ctx.scale(finalScaleX, finalScaleY);
 
-  // Smooth Cross-Pose Smear Ghost Cel during 0.18s pose transition (eliminates stiff instant pose cuts!)
-  if (transAlpha < 0.99 && motionOpts?.prevCharImg && motionOpts.prevCharImg !== charImg) {
+  // Subtle Snappy Sakuga Motion-Arc Cross-Fade during pose switch (clean, zero double-image ghosting!)
+  if (transAlpha < 0.85 && motionOpts?.prevCharImg && motionOpts.prevCharImg !== charImg) {
     const pImg = motionOpts.prevCharImg;
     const pW = pImg.width || pImg.naturalWidth;
     const pH = pImg.height || pImg.naturalHeight;
     if (pW && pH) {
       ctx.save();
-      ctx.globalAlpha = (1.0 - transAlpha) * 0.45;
-      ctx.drawImage(pImg, -drawW / 2 - (1.0 - transAlpha) * 10, -drawH, drawW, drawH);
+      const fadeOut = Math.pow(1.0 - transAlpha / 0.85, 1.8) * 0.28;
+      ctx.globalAlpha = fadeOut;
+      ctx.drawImage(pImg, -drawW / 2 - (1.0 - transAlpha) * 6, -drawH + transDip * 3, drawW, drawH);
       ctx.restore();
     }
   }
@@ -568,27 +486,33 @@ export function drawLiving2DAnimeHostCel(ctx, charImg, poseKey, x, y, drawW, dra
     });
   }
 
-  // 3. Natural Periodic 2-Frame Eye Blink (~every 3.3s) OR Golden-Amber Eye Glint on dramatic voice peaks!
-  const blinkCycle = step12 % 3.35;
-  const isBlinking = blinkCycle > 3.18 && poseKey !== "pose_shock_panic";
-  if (isBlinking) {
+  // 3. Natural Irregular Human/Anime Blinking (half-lid ease + full-lid lash line + occasional double-blink!)
+  const blinkState2D = evaluateNaturalBlink(step12, {
+    emotion: poseKey === "pose_shock_panic" ? "shock" : motionOpts?.expression || "explaining",
+    seedOffset: 3
+  });
+  if (blinkState2D.blinkAmount > 0.22) {
+    const bAmt = blinkState2D.blinkAmount;
     ctx.save();
     for (const [exN, eyN] of [lm.leftEye, lm.rightEye]) {
       const ex = ox + exN * drawW;
       const ey = oy + eyN * drawH;
       const ew = lm.eyeW * drawW;
-      // Skin-matched eyelid cover + sharp curved anime lash line
+      // Progressive upper eyelid drop (half-lid -> full closed lash curve!)
+      const lidH = ew * (0.10 + bAmt * 0.16);
+      const lidCy = ey - ew * 0.12 * (1 - bAmt);
       ctx.fillStyle = "#d9c2b6";
       ctx.beginPath();
-      ctx.ellipse(ex, ey, ew * 0.54, ew * 0.22, 0, 0, Math.PI * 2);
+      ctx.ellipse(ex, lidCy, ew * 0.54, lidH, 0, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.strokeStyle = "#090a0f";
-      ctx.lineWidth = 3.2;
+      ctx.lineWidth = 2.6 + bAmt * 0.7;
       ctx.lineCap = "round";
       ctx.beginPath();
-      ctx.moveTo(ex - ew * 0.52, ey);
-      ctx.quadraticCurveTo(ex, ey + ew * 0.16, ex + ew * 0.52, ey);
+      const curveY = lidCy + lidH * 0.65;
+      ctx.moveTo(ex - ew * 0.52, curveY - ew * 0.04);
+      ctx.quadraticCurveTo(ex, curveY + ew * 0.14 * bAmt, ex + ew * 0.52, curveY - ew * 0.04);
       ctx.stroke();
     }
     ctx.restore();

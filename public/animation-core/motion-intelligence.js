@@ -1,7 +1,9 @@
 // MaouEdu Animation Core — AI Motion Intelligence Engine
 // Analyzes Indonesian/English scene scripts + visual context to decompose character activities
 // into ordered physical sub-actions (gaze -> locomotion -> IK reach -> finger grasp -> lift/manipulate -> settle),
-// plus cross-scene continuity linking so character placement & posture flow seamlessly across scenes.
+// plus cross-scene continuity linking & Phase 2 Dialogue-Driven Acting Intelligence.
+
+import { buildDialogueActingPlan } from "./dialogue-acting-director.js";
 
 export const MULTI_CHARACTER_ACTIVITIES = new Set([
   "character_conversation",
@@ -70,12 +72,12 @@ export const ACTIVITY_TEMPLATES = Object.freeze({
     locomotion: { type: "step_adjust", startOffset: [-0.28, 0, -0.62], endOffset: [-0.14, 0, -0.54], speedNorm: 0.65 },
     interaction: { contactType: "grasp_lift", attachSocket: "rightHandSocket", objectReaction: "carried", massKg: 0.6 },
     steps: [
-      { id: "look_at_object", label: "1. Karakter melihat objek target", startPct: 0.0, endPct: 0.15, pose: "look_target", ikMode: "prepare", fingerCurl: 0.2 },
-      { id: "reach_hand_ik", label: "2. Menggerakkan tangan menuju objek via 2-bone IK", startPct: 0.15, endPct: 0.34, pose: "reach_forward", ikMode: "reach_object", fingerCurl: 0.05 },
-      { id: "open_grasp", label: "3. Membuka lalu menggenggam objek dengan jari", startPct: 0.34, endPct: 0.46, pose: "grasp_hold", ikMode: "grasp_object", fingerCurl: 0.92 },
-      { id: "lift_object", label: "4. Mengangkat objek dengan kompensasi berat tubuh", startPct: 0.46, endPct: 0.64, pose: "lift_weight", ikMode: "lift_up", fingerCurl: 0.95 },
-      { id: "bring_to_mouth", label: "5. Menggerakkan gelas menuju mulut / garis pandang", startPct: 0.64, endPct: 0.86, pose: "drink_tilt", ikMode: "to_mouth", fingerCurl: 0.95 },
-      { id: "return_place", label: "6. Menurunkan dan meletakkan kembali di permukaan", startPct: 0.86, endPct: 1.0, pose: "place_gentle", ikMode: "place_object", fingerCurl: 0.15 }
+      { id: "look_at_object", label: "1. Karakter melihat objek target", startPct: 0.0, endPct: 0.12, pose: "look_target", ikMode: "prepare", fingerCurl: 0.2 },
+      { id: "reach_hand_ik", label: "2. Menggerakkan tangan menuju objek via 2-bone IK", startPct: 0.12, endPct: 0.30, pose: "reach_forward", ikMode: "reach_object", fingerCurl: 0.06 },
+      { id: "open_grasp", label: "3. Membuka lalu menggenggam objek dengan jari", startPct: 0.30, endPct: 0.44, pose: "grasp_hold", ikMode: "grasp_object", fingerCurl: 0.92 },
+      { id: "lift_object", label: "4. Mengangkat objek ke tinggi dada dengan kompensasi berat tubuh", startPct: 0.44, endPct: 0.58, pose: "lift_weight", ikMode: "lift_up", fingerCurl: 0.95 },
+      { id: "bring_to_mouth", label: "5. Menggerakkan gelas mulus ke mulut & menahan posisi teguk", startPct: 0.58, endPct: 0.84, pose: "drink_tilt", ikMode: "to_mouth", fingerCurl: 0.95 },
+      { id: "return_place", label: "6. Menurunkan dan meletakkan kembali dengan follow-through lembut", startPct: 0.84, endPct: 1.0, pose: "place_gentle", ikMode: "place_object", fingerCurl: 0.14 }
     ]
   },
 
@@ -311,7 +313,13 @@ export const ACTIVITY_TEMPLATES = Object.freeze({
  */
 export function inferActivityFromScene(scene = {}) {
   const phase = String(scene?.phase || "HOOK").toUpperCase();
-  const explicit = String(scene?.animationPlan?.motionInstructions?.activity || scene?.visual?.activity || "").trim();
+  const rawExplicit = String(
+    scene?.animationPlan?.motionInstructions?.activity ||
+      scene?.visual?.motionPlan?.activity ||
+      scene?.visual?.activity ||
+      ""
+  ).trim();
+  const explicit = rawExplicit === "walk_to_target" ? "walk_approach" : rawExplicit;
   if (ALLOWED_ACTIVITIES.has(explicit)) return explicit;
 
   const action = String(scene?.visual?.workerAction || "").toLowerCase();
@@ -483,6 +491,11 @@ export function planSceneMotionIntelligence(scene = {}, prevPlan = null) {
     }
   }
 
+  const dialogueActingPlan = buildDialogueActingPlan(scene, {
+    activity,
+    sceneIndex: Math.max(0, Number(scene?.sceneNumber || 1) - 1)
+  });
+
   return {
     activity,
     summary: tpl.summary,
@@ -490,12 +503,13 @@ export function planSceneMotionIntelligence(scene = {}, prevPlan = null) {
     partnerRole: tpl.partnerRole ? { ...tpl.partnerRole } : null,
     locomotion: {
       type: tpl.locomotion.type,
-      startOffset,
-      endOffset,
-      speedNorm: tpl.locomotion.speedNorm
+      startOffset: scene?.visual?.motionPlan?.locomotion?.startOffset || startOffset,
+      endOffset: scene?.visual?.motionPlan?.locomotion?.endOffset || endOffset,
+      speedNorm: scene?.visual?.motionPlan?.locomotion?.speedNorm ?? tpl.locomotion.speedNorm
     },
     steps: tpl.steps.map((s) => ({ ...s })),
     objectInteraction: interaction,
+    dialogueActingPlan,
     continuityFromPrev: prevPlan
       ? {
           prevActivity: prevPlan.motionInstructions?.activity || null,

@@ -651,11 +651,14 @@ export function createSkinnedHumanoidRig(THREE, options = {}) {
   bones.chest.add(hoodBack);
 
   const stringMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45 });
+  const secondaryCords = [];
   [-0.044, 0.044].forEach((sx) => {
     const cord = new THREE.Mesh(new THREE.CapsuleGeometry(0.007, 0.10, 4, 8), stringMat);
     cord.position.set(sx, 0.115, 0.155);
-    cord.rotation.z = sx > 0 ? -0.06 : 0.06;
+    const baseRz = sx > 0 ? -0.06 : 0.06;
+    cord.rotation.z = baseRz;
     bones.chest.add(cord);
+    secondaryCords.push({ mesh: cord, baseRz });
   });
 
   // 4. Sculpted Expressive Head (mounted on bones.head; preserves ALL Phase 1/2A & future 2C face controls!)
@@ -673,40 +676,41 @@ export function createSkinnedHumanoidRig(THREE, options = {}) {
     head.add(ear);
   });
 
-  // Layered Stylized Hair Cap + Sculpted Front Bangs
-  const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.242, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.56), hairMat);
-  hairCap.position.y = 0.022;
+  // Layered Stylized Hair Cap + Sculpted Front Bangs (Calibrated hairline cleanly ABOVE brow/eye zone!)
+  const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.240, 26, 18, 0, Math.PI * 2, 0, Math.PI * 0.43), hairMat);
+  hairCap.position.set(0, 0.044, -0.012);
+  hairCap.rotation.x = -0.26; // Wraps snugly behind the cranium while exposing warm skin forehead & eyebrows in front!
   hairCap.castShadow = true;
   head.add(hairCap);
 
-  const hairBack = new THREE.Mesh(new THREE.SphereGeometry(0.236, 18, 12, 0, Math.PI * 2, Math.PI * 0.28, Math.PI * 0.42), hairMat);
-  hairBack.position.set(0, 0.005, -0.028);
+  const hairBack = new THREE.Mesh(new THREE.SphereGeometry(0.236, 18, 12, 0, Math.PI * 2, Math.PI * 0.24, Math.PI * 0.44), hairMat);
+  hairBack.position.set(0, 0.010, -0.032);
   head.add(hairBack);
 
-  // Smooth sculpted swept-bangs hair fringe hugging the forehead (no pointy horn-like cones!)
-  const bangCenter = new THREE.Mesh(new THREE.SphereGeometry(0.115, 16, 12), hairMat);
-  bangCenter.scale.set(1.35, 0.56, 0.68);
-  bangCenter.position.set(0.025, 0.148, 0.155);
-  bangCenter.rotation.set(0.28, 0.12, -0.18);
+  // Smooth sculpted swept-bangs framing the upper forehead cleanly ABOVE the eyebrows!
+  const bangCenter = new THREE.Mesh(new THREE.SphereGeometry(0.105, 16, 12), hairMat);
+  bangCenter.scale.set(1.38, 0.48, 0.62);
+  bangCenter.position.set(0.022, 0.168, 0.145);
+  bangCenter.rotation.set(0.18, 0.10, -0.14);
   head.add(bangCenter);
 
-  const bangSideL = new THREE.Mesh(new THREE.SphereGeometry(0.088, 14, 10), hairMat);
-  bangSideL.scale.set(1.05, 0.64, 0.68);
-  bangSideL.position.set(-0.118, 0.125, 0.135);
-  bangSideL.rotation.set(0.18, -0.35, 0.22);
+  const bangSideL = new THREE.Mesh(new THREE.SphereGeometry(0.082, 14, 10), hairMat);
+  bangSideL.scale.set(1.02, 0.56, 0.62);
+  bangSideL.position.set(-0.118, 0.146, 0.125);
+  bangSideL.rotation.set(0.12, -0.35, 0.22);
   head.add(bangSideL);
 
-  const bangSideR = new THREE.Mesh(new THREE.SphereGeometry(0.085, 14, 10), hairMat);
-  bangSideR.scale.set(1.02, 0.62, 0.66);
-  bangSideR.position.set(0.132, 0.128, 0.125);
-  bangSideR.rotation.set(0.18, 0.35, -0.22);
+  const bangSideR = new THREE.Mesh(new THREE.SphereGeometry(0.080, 14, 10), hairMat);
+  bangSideR.scale.set(1.00, 0.54, 0.60);
+  bangSideR.position.set(0.128, 0.148, 0.118);
+  bangSideR.rotation.set(0.12, 0.35, -0.22);
   head.add(bangSideR);
 
-  // Expressive Eyes with Sclera, Dark Iris, Catchlight, and Animated Blinking Eyelids
+  // Expressive Eyes with Sclera, Dark Iris, Catchlight, Upper Blink Lid, and Lower Duchenne Smile Lid!
   const scleraMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.18 });
   const irisMat = new THREE.MeshBasicMaterial({ color: app.eyeIrisColor || 0x18181b });
   const specMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-  const eyelidMat = new THREE.MeshStandardMaterial({ color: app.skinColor || 0xe5ae83, roughness: 0.46 });
+  const eyelidMat = new THREE.MeshStandardMaterial({ color: app.skinColor || 0xf0bc92, roughness: 0.44, metalness: 0.02 });
 
   const buildEyeUnit = (xPos) => {
     const eyeGrp = new THREE.Group();
@@ -737,7 +741,19 @@ export function createSkinnedHumanoidRig(THREE, options = {}) {
     eyelid.rotation.x = -0.78;
     eyelid.userData.noOutline = true;
     eyeGrp.add(eyelid);
-    return { eyeGrp, iris, eyelid };
+
+    // Subtle lower-eyelid cheek cushion for warm Duchenne smile squints & expressive tension
+    const lowerLid = new THREE.Mesh(
+      new THREE.SphereGeometry(0.047, 14, 8, 0, Math.PI * 2, Math.PI * 0.64, Math.PI * 0.36),
+      eyelidMat
+    );
+    lowerLid.scale.set(1.04, 1.10, 0.68);
+    lowerLid.rotation.x = 0.42;
+    lowerLid.position.set(0, -0.004, 0.002);
+    lowerLid.userData.noOutline = true;
+    eyeGrp.add(lowerLid);
+
+    return { eyeGrp, iris, eyelid, lowerLid };
   };
   const leftEyeUnit = buildEyeUnit(-0.082);
   const rightEyeUnit = buildEyeUnit(0.082);
@@ -1038,8 +1054,11 @@ export function createSkinnedHumanoidRig(THREE, options = {}) {
     rightIris: rightEyeUnit.iris,
     leftEyelid: leftEyeUnit.eyelid,
     rightEyelid: rightEyeUnit.eyelid,
+    leftLowerLid: leftEyeUnit.lowerLid,
+    rightLowerLid: rightEyeUnit.lowerLid,
     leftBrow,
     rightBrow,
+    blushMat,
     mouth,
     mouthInner,
     mouthUpperTeeth,
@@ -1053,8 +1072,18 @@ export function createSkinnedHumanoidRig(THREE, options = {}) {
     flameTip,
     capingHat: capingGroup,
     chefHat,
+    secondaryParts: {
+      bangs: [
+        { mesh: bangCenter, baseY: 0.168, baseRx: 0.18, baseRz: -0.14 },
+        { mesh: bangSideL, baseY: 0.146, baseRx: 0.12, baseRz: 0.22 },
+        { mesh: bangSideR, baseY: 0.148, baseRx: 0.12, baseRz: -0.22 }
+      ],
+      cords: secondaryCords,
+      hoodBack: { mesh: hoodBack, baseRx: -0.35 }
+    },
     materials: {
       skinMat,
+      eyelidMat,
       hoodieMat,
       hoodieDarkMat,
       pantsMat,

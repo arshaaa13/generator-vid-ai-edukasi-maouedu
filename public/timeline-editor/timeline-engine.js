@@ -12,6 +12,16 @@ import {
   normalizeGesture,
   normalizeScale
 } from "../presenter/maou-presenter-controller.js";
+import {
+  ACTING_INTENTS,
+  ACTING_GESTURE_LAYERS,
+  ACTING_GAZE_MODES,
+  buildDialogueActingPlan
+} from "../animation-core/dialogue-acting-director.js";
+import {
+  STORYTELLING_MOVEMENTS,
+  planCinematicStoryboard
+} from "../animation-core/cinematic-director-engine.js";
 
 export const TIMELINE_TRACK_IDS = Object.freeze([
   "scene",
@@ -503,8 +513,8 @@ export function updateSceneCreativeProps(scene, patch = {}, { sceneIndex = 0, pr
     if (scene.animationPlan?.motionInstructions) {
       const actMap = {
         walk: "walk_approach",
-        run: "run_approach",
-        drink: "pickup_and_drink",
+        run: "run_urgent",
+        drink: "pickup_drink",
         lift_two_hands: "lift_two_hands",
         push: "push_slide",
         squat: "squat_hold",
@@ -512,11 +522,42 @@ export function updateSceneCreativeProps(scene, patch = {}, { sceneIndex = 0, pr
         panic: "panic_recoil",
         celebrate: "celebrate_victory",
         point: "explain_present",
-        build: "build_assemble",
+        build: "operate_build",
         inspect: "inspect_observe"
       };
       scene.animationPlan.motionInstructions.activity = actMap[p.workerAction] || "inspect_observe";
     }
+  }
+
+  if (p.motionOverrides && typeof p.motionOverrides === "object") {
+    const prev = scene.motionOverrides && typeof scene.motionOverrides === "object" ? scene.motionOverrides : {};
+    const next = { ...prev, ...p.motionOverrides };
+    scene.motionOverrides = {
+      intent: next.intent && ACTING_INTENTS.includes(next.intent) ? next.intent : undefined,
+      gestureLayer: next.gestureLayer && ACTING_GESTURE_LAYERS.includes(next.gestureLayer) ? next.gestureLayer : "auto",
+      gazeMode: next.gazeMode && ACTING_GAZE_MODES.includes(next.gazeMode) ? next.gazeMode : "auto",
+      variationSeed: Number.isFinite(Number(next.variationSeed)) ? Number(next.variationSeed) : prev.variationSeed,
+      locked: typeof next.locked === "boolean" ? next.locked : true
+    };
+    if (scene.animationPlan?.motionInstructions) {
+      scene.animationPlan.motionInstructions.dialogueActingPlan = buildDialogueActingPlan(scene, {
+        activity: scene.animationPlan.motionInstructions.activity,
+        sceneIndex
+      });
+    }
+  }
+
+  if (p.cameraOverrides && typeof p.cameraOverrides === "object") {
+    const prevCam = scene.cameraOverrides && typeof scene.cameraOverrides === "object" ? scene.cameraOverrides : {};
+    const nextCam = { ...prevCam, ...p.cameraOverrides };
+    scene.cameraOverrides = {
+      movement:
+        nextCam.movement && STORYTELLING_MOVEMENTS.includes(nextCam.movement)
+          ? nextCam.movement
+          : prevCam.movement || "auto",
+      focusTarget: typeof nextCam.focusTarget === "string" ? nextCam.focusTarget : prevCam.focusTarget || "auto",
+      locked: typeof nextCam.locked === "boolean" ? nextCam.locked : true
+    };
   }
 
   if (typeof p.transitionStyle === "string") {
@@ -584,9 +625,11 @@ export function buildAiTimelinePlan(script, { audioBuffersMap = null, respectMan
 
   let prevShot = "";
   let updatedCount = 0;
+  const storyboard = planCinematicStoryboard(script.scenes, { respectManualOverrides });
 
   script.scenes.forEach((sc, idx) => {
-    if (respectManualOverrides && sc.timeline?.manualEdited) return;
+    if (respectManualOverrides && (sc.timeline?.manualEdited || sc.motionOverrides?.locked || sc.cameraOverrides?.locked)) return;
+    const sbEntry = storyboard.scenes[idx] || null;
     const phase = String(sc.phase || (idx === 0 ? "HOOK" : idx === script.scenes.length - 1 ? "CLIMAX" : "JADI")).toUpperCase();
     const entry = audioBuffersMap && typeof audioBuffersMap.get === "function" ? audioBuffersMap.get(idx) : null;
     const recDur = estimateRecommendedDurationSec(sc, entry?.buffer || null, entry?.playbackRate || 1.0);
@@ -594,13 +637,27 @@ export function buildAiTimelinePlan(script, { audioBuffersMap = null, respectMan
     // Clear manual duration override when user explicitly triggers AI auto-arrange
     delete sc.durationOverrideSec;
 
-    // Anti-monotony contrasting 3D shot selection
+    // Anti-monotony contrasting 3D shot selection (respects manual camera lock when present!)
     const candidates = phaseShots[phase] || phaseShots.JADI;
-    const chosenShot = candidates.find((s) => s !== prevShot) || candidates[idx % candidates.length];
+    const chosenShot =
+      sc.cameraOverrides?.locked && sc.visual?.stage3d?.cameraShot
+        ? sc.visual.stage3d.cameraShot
+        : sbEntry?.shotType && sbEntry.shotType !== prevShot
+          ? sbEntry.shotType
+          : candidates.find((s) => s !== prevShot) || candidates[idx % candidates.length];
     prevShot = chosenShot;
     if (!sc.visual) sc.visual = {};
     if (!sc.visual.stage3d) sc.visual.stage3d = {};
     sc.visual.stage3d.cameraShot = chosenShot;
+    if (!sc.cameraOverrides?.locked && sbEntry) {
+      sc.cameraDirection = {
+        shotType: chosenShot,
+        movement: sbEntry.movement,
+        focusTarget: sbEntry.focusTarget,
+        maouRole: sbEntry.maouRole?.role || "point_detail",
+        continuityPreserved: true
+      };
+    }
 
     if (sc.animeBlueprint && typeof sc.animeBlueprint === "object") {
       sc.animeBlueprint.cameraMotion2d = phase2dMotions[phase] || "slow_push_in";
@@ -622,11 +679,19 @@ export function buildAiTimelinePlan(script, { audioBuffersMap = null, respectMan
     sc.subtitlePhrases = parseSubtitleTextToPhrases(sc.narration || "", sc.highlightWords || []);
     sc.audioSync = normalizeAudioSync(sc.audioSync || {});
 
+    // Phase 2 Motion Intelligence plan (preserves locked manual overrides!)
+    if (!sc.motionOverrides?.locked) {
+      sc.dialogueActingPlan = buildDialogueActingPlan(sc, {
+        sceneIndex: idx,
+        totalScenes: script.scenes.length
+      });
+    }
+
     sc.timeline = {
       ...(sc.timeline || {}),
       recommendedDurationSec: recDur,
       aiArrangedAt: new Date().toISOString(),
-      manualEdited: false
+      manualEdited: Boolean(sc.motionOverrides?.locked)
     };
     updatedCount++;
   });

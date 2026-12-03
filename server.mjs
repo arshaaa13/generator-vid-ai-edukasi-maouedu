@@ -623,7 +623,7 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === "/api/tts" && req.method === "POST") {
       const body = await readJsonBody(req);
-      if (!body?.text) return sendJson(res, 400, { error: "Text kosong" });
+      if (!body?.text) return sendJson(res, 400, { ok: false, error: "Text kosong" });
       const result = await synthesizeSpeechStateless({
         text: body.text,
         voiceId: body.voiceId,
@@ -637,8 +637,13 @@ const server = http.createServer(async (req, res) => {
         preferClientNeuralBackup: Boolean(body.preferClientNeuralBackup),
         forceGttsFallback: Boolean(body.forceGttsFallback),
         allowGttsFallback: Boolean(body.allowGttsFallback),
+        fallbackStage: body.fallbackStage || "",
+        clientAttempts: Array.isArray(body.clientAttempts) ? body.clientAttempts : [],
+        requestId: body.requestId || "",
         lockedProvider: body.lockedProvider || "",
-        disableModelRotation: body.disableModelRotation !== false
+        disableModelRotation: body.disableModelRotation !== false,
+        allowAutoProviderFallback: body.allowAutoProviderFallback !== false,
+        bypassCache: Boolean(body.bypassCache)
       });
       return sendJson(res, 200, result);
     }

@@ -3,6 +3,7 @@
 // and Sprint 1 Real Audio-Driven Viseme Lip-Sync across 2D MAPPA, 3D SkinnedMesh, and 9:16 / 1:1 / 16:9 exports.
 
 import { evaluateAudioDrivenViseme } from "../animation-core/viseme-lipsync.js";
+import { resolveMaouSceneLightingHarmony } from "../animation-core/cinematic-rendering-engine.js";
 
 export const PRESENTER_MODES = Object.freeze(["with_presenter", "without_presenter", "per_scene"]);
 export const PRESENTER_PLACEMENTS = Object.freeze(["left", "right", "bottom_center", "pip", "hidden"]);
@@ -1028,21 +1029,39 @@ export class MaouPresenterController {
       const bottomY = layout.bottomY + entryOffY;
 
       ctx.save();
-      // Sovereign rim aura behind silhouette (zero boxy card!)
+      // Phase 3: Scene-lighting-matched studio rim halo + grounded base contact shadow for seamless 2D-to-3D integration!
+      const harmony = resolveMaouSceneLightingHarmony(scene?.phase || "JADI", scene?.visual?.stage3d?.skyMode || "day");
       const auraGrad = ctx.createRadialGradient(
         hostX,
         bottomY - layout.drawH * 0.48,
         layout.drawW * 0.08,
         hostX,
         bottomY - layout.drawH * 0.48,
-        layout.drawW * 0.68
+        layout.drawW * 0.70
       );
-      auraGrad.addColorStop(0, state.profile.auraInner);
-      auraGrad.addColorStop(0.65, state.profile.auraOuter);
+      auraGrad.addColorStop(0, harmony.rimColor);
+      auraGrad.addColorStop(0.50, state.profile.auraInner);
+      auraGrad.addColorStop(0.75, state.profile.auraOuter);
       auraGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
       ctx.fillStyle = auraGrad;
       ctx.beginPath();
-      ctx.ellipse(hostX, bottomY - layout.drawH * 0.48, layout.drawW * 0.58, layout.drawH * 0.50, 0, 0, Math.PI * 2);
+      ctx.ellipse(hostX, bottomY - layout.drawH * 0.48, layout.drawW * 0.60, layout.drawH * 0.52, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Subtle grounded ambient occlusion ellipse beneath Maou's foreground waist/coat edge
+      const baseShadow = ctx.createRadialGradient(
+        hostX,
+        layout.clipBottomY - 4,
+        layout.drawW * 0.05,
+        hostX,
+        layout.clipBottomY - 4,
+        layout.drawW * 0.48
+      );
+      baseShadow.addColorStop(0, `rgba(6, 8, 14, ${harmony.floorShadowAlpha})`);
+      baseShadow.addColorStop(1, "rgba(6, 8, 14, 0)");
+      ctx.fillStyle = baseShadow;
+      ctx.beginPath();
+      ctx.ellipse(hostX, layout.clipBottomY - 4, layout.drawW * 0.46, Math.max(10, layout.drawH * 0.05), 0, 0, Math.PI * 2);
       ctx.fill();
 
       // Clip bottom coat neatly above subtitle zone so captions stay 100% legible
@@ -1050,6 +1069,9 @@ export class MaouPresenterController {
       ctx.beginPath();
       ctx.rect(0, 0, canvasW, layout.clipBottomY);
       ctx.clip();
+      ctx.shadowColor = "rgba(4, 6, 12, 0.42)";
+      ctx.shadowBlur = 14;
+      ctx.shadowOffsetY = 6;
       hostDrawFn(ctx, keyedPose, poseKey, hostX, bottomY, layout.drawW, layout.drawH, step12, voice, false, {
         kinematics: kin,
         poseTransitionAlpha,

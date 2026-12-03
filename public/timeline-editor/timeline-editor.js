@@ -27,6 +27,13 @@ import {
   PRESENTER_GESTURES,
   inferAiScenePresenter
 } from "../presenter/maou-presenter-controller.js";
+import {
+  ACTING_INTENTS,
+  ACTING_GESTURE_LAYERS,
+  ACTING_GAZE_MODES,
+  buildDialogueActingPlan
+} from "../animation-core/dialogue-acting-director.js";
+import { STORYTELLING_MOVEMENTS } from "../animation-core/cinematic-director-engine.js";
 
 const BASE_PX_PER_SEC = 62;
 
@@ -559,6 +566,16 @@ export function initMaouTimelineEditor({
       const actOpts = TIMELINE_WORKER_ACTIONS.map((a) => `<option value="${a.id}" ${sp.workerAction === a.id ? "selected" : ""}>${escapeHtml(a.label)}</option>`).join("");
       const transOpts = TIMELINE_TRANSITIONS.map((t) => `<option value="${t.id}" ${sp.transitionStyle === t.id ? "selected" : ""}>${escapeHtml(t.label)}</option>`).join("");
 
+      const actPlan = buildDialogueActingPlan(sc, { sceneIndex: idx, totalScenes: script?.scenes?.length || 1 });
+      const mo = sc.motionOverrides || {};
+      const co = sc.cameraOverrides || {};
+      const curMove = co.movement || sc.cameraDirection?.movement || "auto";
+      const moveOpts = STORYTELLING_MOVEMENTS.map((mv) => `<option value="${mv}" ${curMove === mv ? "selected" : ""}>${escapeHtml(mv.replace(/_/g, " "))}</option>`).join("");
+      const intentOpts = ACTING_INTENTS.map((it) => `<option value="${it}" ${actPlan.primaryIntent === it ? "selected" : ""}>${escapeHtml(it.replace(/_/g, " "))}</option>`).join("");
+      const gestOpts = ACTING_GESTURE_LAYERS.map((gl) => `<option value="${gl}" ${(mo.gestureLayer || actPlan.gestureLayer) === gl ? "selected" : ""}>${escapeHtml(gl.replace(/_/g, " "))}</option>`).join("");
+      const gazeOpts = ACTING_GAZE_MODES.map((gm) => `<option value="${gm}" ${(mo.gazeMode || actPlan.gazeMode) === gm ? "selected" : ""}>${escapeHtml(gm.replace(/_/g, " "))}</option>`).join("");
+      const cueSummary = (actPlan.emphasisCues || []).slice(0, 4).map((c) => `[${c.word}]`).join(" • ") || "Aliran dialog natural";
+
       inspectorBodyEl.innerHTML = `
         <div class="tl-insp-grid-2">
           <label class="tl-insp-field">
@@ -578,16 +595,52 @@ export function initMaouTimelineEditor({
             <select id="tlInspTrans">${transOpts}</select>
           </label>
         </div>
-        <div class="tl-insp-row">
+        <div class="tl-insp-grid-2">
+          <label class="tl-insp-field">
+            <span>Gerakan Kamera (Director)</span>
+            <select id="tlInspCamMove">${moveOpts}</select>
+          </label>
           <label class="tl-insp-field">
             <span>Durasi Transisi <strong>${sp.transitionDurationSec.toFixed(2)}s</strong></span>
             <input type="range" id="tlInspTransDur" min="0.08" max="0.60" step="0.02" value="${Math.max(0.08, sp.transitionDurationSec)}" />
           </label>
         </div>
+        <div class="tl-insp-row" style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(245,158,11,0.22);">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <span style="font-size:0.68rem;font-weight:700;color:#fbbf24;">🧠 Motion Intelligence (Acting AI)</span>
+            <label class="toggle-item" style="font-size:0.66rem;">
+              <input type="checkbox" id="tlInspMotionLock" ${mo.locked ? "checked" : ""} />
+              <span>🔒 Kunci Manual</span>
+            </label>
+          </div>
+          <div style="font-size:0.64rem;color:#94a3b8;margin-bottom:4px;">Penekanan: ${escapeHtml(cueSummary)}</div>
+          <div class="tl-insp-grid-2">
+            <label class="tl-insp-field">
+              <span>Intent Akting</span>
+              <select id="tlInspMotionIntent">${intentOpts}</select>
+            </label>
+            <label class="tl-insp-field">
+              <span>Layer Gestur</span>
+              <select id="tlInspMotionGesture">${gestOpts}</select>
+            </label>
+            <label class="tl-insp-field">
+              <span>Fokus Tatapan (Gaze)</span>
+              <select id="tlInspMotionGaze">${gazeOpts}</select>
+            </label>
+            <div style="display:flex;align-items:flex-end;">
+              <button type="button" class="presenter-mini-btn" id="tlInspMotionAutoBtn" style="width:100%;">↺ Reset AI Acting</button>
+            </div>
+          </div>
+        </div>
       `;
       inspectorBodyEl.querySelector("#tlInspCam3d")?.addEventListener("change", (e) => {
-        updateSceneCreativeProps(sc, { cameraShot: e.target.value }, { sceneIndex: idx });
+        updateSceneCreativeProps(sc, { cameraShot: e.target.value, cameraOverrides: { locked: true } }, { sceneIndex: idx });
         onScriptMutated({ reason: "camera3d_change", sceneIndex: idx });
+        renderTracksOnly();
+      });
+      inspectorBodyEl.querySelector("#tlInspCamMove")?.addEventListener("change", (e) => {
+        updateSceneCreativeProps(sc, { cameraOverrides: { movement: e.target.value, locked: true } }, { sceneIndex: idx });
+        onScriptMutated({ reason: "camera_movement_change", sceneIndex: idx });
         renderTracksOnly();
       });
       inspectorBodyEl.querySelector("#tlInspCam2d")?.addEventListener("change", (e) => {
@@ -610,6 +663,28 @@ export function initMaouTimelineEditor({
         updateSceneCreativeProps(sc, { transitionDurationSec: Number(e.target.value) }, { sceneIndex: idx });
         onScriptMutated({ reason: "transition_dur", sceneIndex: idx });
         renderTracksOnly();
+        renderInspector();
+      });
+      const applyMotionPatch = (patchObj) => {
+        updateSceneCreativeProps(sc, { motionOverrides: patchObj }, { sceneIndex: idx });
+        onScriptMutated({ reason: "motion_intelligence_override", sceneIndex: idx });
+        renderInspector();
+      };
+      inspectorBodyEl.querySelector("#tlInspMotionIntent")?.addEventListener("change", (e) =>
+        applyMotionPatch({ intent: e.target.value, locked: true })
+      );
+      inspectorBodyEl.querySelector("#tlInspMotionGesture")?.addEventListener("change", (e) =>
+        applyMotionPatch({ gestureLayer: e.target.value, locked: true })
+      );
+      inspectorBodyEl.querySelector("#tlInspMotionGaze")?.addEventListener("change", (e) =>
+        applyMotionPatch({ gazeMode: e.target.value, locked: true })
+      );
+      inspectorBodyEl.querySelector("#tlInspMotionLock")?.addEventListener("change", (e) =>
+        applyMotionPatch({ locked: Boolean(e.target.checked) })
+      );
+      inspectorBodyEl.querySelector("#tlInspMotionAutoBtn")?.addEventListener("click", () => {
+        delete sc.motionOverrides;
+        onScriptMutated({ reason: "motion_intelligence_reset", sceneIndex: idx });
         renderInspector();
       });
       return;

@@ -25,6 +25,12 @@ import {
 import { initMaouTimelineEditor } from "/timeline-editor/timeline-editor.js";
 import { MaouProjectStore } from "/projects/project-store.js";
 import { initMaouProjectManagerUI } from "/projects/project-manager-ui.js";
+import {
+  initMaouTtsDiagnosticsUI,
+  buildMergedTtsReport,
+  sanitizeClientTtsLog
+} from "/voice/tts-diagnostics-ui.js";
+import { initAnimationQcInspector } from "/qc/animation-qc-ui.js";
 
 const canvas = document.getElementById("videoCanvas");
 const ctx = canvas.getContext("2d");
@@ -216,6 +222,22 @@ if (typeof window !== "undefined") {
   window.__maouTimelineEditor = timelineEditor;
 }
 
+// Phase 6 — Modular Native Animation Quality Control Inspector
+const animationQcInspector = initAnimationQcInspector({
+  buttonId: "timelineQcInspectBtn",
+  getScript: () => currentScript,
+  getAudioBuffers: () => sceneAudioBuffers,
+  getCanvas: () => canvas,
+  getLatestTelemetry: () => stage3d?.lastFrameTelemetry || null,
+  onScriptMutated: () => {
+    timelineEditor?.refresh?.();
+    updateActiveSceneUI();
+  }
+});
+if (typeof window !== "undefined") {
+  window.__maouAnimationQc = animationQcInspector;
+}
+
 // Sprint 4 — Modular Project Persistence Store (Supabase + LocalStorage Fallback + Draft Recovery)
 const projectStore = new MaouProjectStore({
   getAccessPin: () => localStorage.getItem("maou_access_pin") || ""
@@ -364,6 +386,11 @@ projectManagerUI = initMaouProjectManagerUI({
 if (typeof window !== "undefined") {
   window.__maouProjectStore = projectStore;
   window.__maouProjectManager = projectManagerUI;
+}
+const ttsDiagnosticsUI = initMaouTtsDiagnosticsUI();
+const clientTtsAudioCache = new Map();
+if (typeof window !== "undefined") {
+  window.__maouTtsDiagnostics = ttsDiagnosticsUI;
 }
 exportQualitySelect?.addEventListener("change", () => projectManagerUI?.scheduleAutoDraftSave());
 
@@ -3076,20 +3103,65 @@ async function ensureSceneAudio(index, { forceRefresh = false } = {}) {
   const effectiveElVoice =
     lockedVideoVoiceSession.elevenlabsVoiceId || activeElevenlabsVoiceId || keys.elevenlabsVoiceId;
   const dedupeKey = `${index}::${scene.narration}::${effectiveProvider}::${keys.voicePreset}::${effectiveGeminiModel || "auto"}::${effectiveElVoice}::${keys.allowOfflineGtts ? "gtts_on" : "gtts_off"}`;
+  const clientCacheKey = `${scene.narration}::${effectiveProvider}::${keys.voicePreset}::${effectiveGeminiModel || "auto"}::${effectiveElVoice}::${scene.phase || "JADI"}::${keys.allowOfflineGtts ? "gtts_on" : "gtts_off"}`;
+
+  if (!forceRefresh && clientTtsAudioCache.has(clientCacheKey)) {
+    const cachedEntry = { ...clientTtsAudioCache.get(clientCacheKey), cached: true };
+    const stCached = document.getElementById(`audioStatus_${index}`);
+    applyVideoVoiceLockFromEntry(cachedEntry);
+    sceneAudioBuffers.set(index, cachedEntry);
+    const cacheReport = buildMergedTtsReport({
+      sceneIndex: index,
+      overallStatus: "cached",
+      activeProvider: cachedEntry.provider,
+      activeModel: cachedEntry.model,
+      activeVoice: cachedEntry.voiceId,
+      cacheHit: true,
+      extraAttempts: [
+        {
+          provider: cachedEntry.provider,
+          model: cachedEntry.model,
+          voice: cachedEntry.voiceId,
+          status: "cached",
+          httpStatus: 200,
+          durationMs: 0,
+          nextAction: "Audio dimuat instan dari cache browser MaouEdu (zero duplicate request).",
+          fallbackStatus: "cache_hit"
+        }
+      ]
+    });
+    ttsDiagnosticsUI.recordReport(cacheReport);
+    if (stCached) {
+      const labelTxt =
+        cachedEntry.provider === "gemini_free"
+          ? `✅ Gratis ~91% (Algenib + DSP • Cache)`
+          : cachedEntry.provider === "elevenlabs"
+            ? `✅ ElevenLabs (${cachedEntry.voiceId} • Cache)`
+            : cachedEntry.provider === "piper_neural"
+              ? `🧠 Neural ID (Piper VITS • Cache)`
+              : `✅ ${cachedEntry.provider} (Cache)`;
+      ttsDiagnosticsUI.attachSceneStatusAction(stCached, cacheReport, labelTxt, false);
+      stCached.classList.add("ready");
+    }
+    return cachedEntry;
+  }
+
   if (pendingAudioPromises.has(dedupeKey)) {
     return await pendingAudioPromises.get(dedupeKey);
   }
 
   const task = (async () => {
+    const startedAtMs = Date.now();
     const isFreeGemini = effectiveProvider === "gemini_free";
     const isDirectPiper = effectiveProvider === "piper_neural";
     const isExplicitGtts = effectiveProvider === "gtts_baritone" && Boolean(keys.allowOfflineGtts);
     const st = document.getElementById(`audioStatus_${index}`);
     const lbl = document.getElementById("voiceStatusLabel");
     const dot = document.getElementById("voiceStatusDot");
+    const accumulatedAttempts = [];
 
-    const buildGttsBaritoneEntry = async (gttsPayload) => {
-      if (!keys.allowOfflineGtts) {
+    const buildGttsBaritoneEntry = async (gttsPayload, { allowEmergencyLastResort = false, mergedReport = null } = {}) => {
+      if (!keys.allowOfflineGtts && !allowEmergencyLastResort) {
         console.warn("Menolak fallback otomatis gtts_baritone karena mode darurat/offline tidak diaktifkan user.");
         return null;
       }
@@ -3134,18 +3206,44 @@ async function ensureSceneAudio(index, { forceRefresh = false } = {}) {
         cached: Boolean(gttsPayload.cached),
         playbackRate: 1.0
       };
-      applyVideoVoiceLockFromEntry(entry);
+      if (keys.allowOfflineGtts) applyVideoVoiceLockFromEntry(entry);
       sceneAudioBuffers.set(index, entry);
+      clientTtsAudioCache.set(clientCacheKey, entry);
+
+      const report =
+        mergedReport ||
+        buildMergedTtsReport({
+          requestId: gttsPayload.requestId,
+          sceneIndex: index,
+          serverDiagnostics: gttsPayload.diagnostics,
+          overallStatus: "success",
+          activeProvider: "gtts_baritone",
+          activeModel: entry.model,
+          activeVoice: "Maou Baritone (gTTS)",
+          fallbackUsed: allowEmergencyLastResort || Boolean(gttsPayload.fallbackUsed),
+          fallbackReason: gttsPayload.fallbackNotice || "",
+          startedAtMs
+        });
+      ttsDiagnosticsUI.recordReport(report);
+
       if (st) {
-        st.textContent = "⚠️ Darurat Offline (Baritone -5.6st)";
+        const shortTxt = allowEmergencyLastResort
+          ? "⚠️ Fallback Darurat gTTS Baritone"
+          : "⚠️ Darurat Offline (Baritone -5.6st)";
+        ttsDiagnosticsUI.attachSceneStatusAction(st, report, shortTxt, false);
         st.classList.add("ready");
       }
       if (dot) dot.classList.add("active-el");
-      if (lbl) lbl.textContent = "Mode Darurat/Offline Baritone (Dipilih Manual)";
+      if (lbl) {
+        lbl.textContent = allowEmergencyLastResort
+          ? "⚠️ Fallback Darurat: gTTS Baritone Aktif (klik Log Fallback)"
+          : "Mode Darurat/Offline Baritone (Dipilih Manual)";
+      }
       return entry;
     };
 
-    const runPiperNeuralBackup = async (textToSpeak, isFallbackFromGemini = false) => {
+    const runPiperNeuralBackup = async (textToSpeak, isFallbackFromGemini = false, priorServerDiag = null) => {
+      const piperStart = Date.now();
       if (st) st.textContent = "🧠 Menyiapkan Neural ID...";
       const neural = await synthesizeIndonesianNeuralPcm({
         text: textToSpeak,
@@ -3180,29 +3278,84 @@ async function ensureSceneAudio(index, { forceRefresh = false } = {}) {
       };
       applyVideoVoiceLockFromEntry(entry);
       sceneAudioBuffers.set(index, entry);
+      clientTtsAudioCache.set(clientCacheKey, entry);
+
+      const piperReport = buildMergedTtsReport({
+        requestId: priorServerDiag?.requestId,
+        sceneIndex: index,
+        serverDiagnostics: priorServerDiag,
+        extraAttempts: [
+          ...accumulatedAttempts,
+          {
+            provider: "piper_neural",
+            model: entry.model,
+            voice: "Neural ID (Piper VITS • Maou DSP)",
+            status: "success",
+            httpStatus: 200,
+            durationMs: Date.now() - piperStart,
+            nextAction: "Audio Piper Neural VITS + Maou DSP siap diputar, lip-sync & ekspor MP4.",
+            fallbackStatus: isFallbackFromGemini ? "provider_fallback" : "primary"
+          }
+        ],
+        overallStatus: "success",
+        activeProvider: "piper_neural",
+        activeModel: entry.model,
+        activeVoice: "Neural ID (Piper VITS)",
+        fallbackUsed: isFallbackFromGemini,
+        fallbackReason: priorServerDiag?.fallbackReason || "",
+        startedAtMs
+      });
+      ttsDiagnosticsUI.recordReport(piperReport);
+
       if (st) {
-        st.textContent = "🧠 Neural ID (Terkunci 1 Video)";
+        const shortTxt = isFallbackFromGemini ? "🧠 Fallback: Neural ID (Piper VITS)" : "🧠 Neural ID (Terkunci 1 Video)";
+        ttsDiagnosticsUI.attachSceneStatusAction(st, piperReport, shortTxt, false);
         st.classList.add("ready");
       }
       if (dot) dot.classList.add("active-el");
       if (lbl) {
         lbl.textContent = isFallbackFromGemini
-          ? "Cadangan Neural ID Terkunci (Seragam 1 Video • Piper VITS)"
+          ? "Fallback Neural ID Aktif (Seragam 1 Video • Piper VITS)"
           : "Suara Neural Indonesia (Bebas Kuota • Piper VITS)";
       }
       return entry;
     };
 
     if (isDirectPiper) {
+      const piperStart = Date.now();
       try {
         return await runPiperNeuralBackup(
           scene.narration,
           lockedVideoVoiceSession.provider === "piper_neural" && keys.voiceProvider !== "piper_neural"
         );
       } catch (piperErr) {
-        console.warn("Direct Piper Neural gagal:", piperErr);
+        const safeErr = sanitizeClientTtsLog(piperErr?.message || "Piper Neural WASM gagal dimuat");
+        console.warn("Direct Piper Neural gagal:", safeErr);
+        const failReport = buildMergedTtsReport({
+          sceneIndex: index,
+          overallStatus: "failed",
+          extraAttempts: [
+            {
+              provider: "piper_neural",
+              model: "id_ID-news_tts-medium",
+              voice: "Neural ID (Piper VITS)",
+              status: "failed",
+              httpStatus: null,
+              errorCode: "PIPER_WASM_ERROR",
+              rawError: safeErr,
+              durationMs: Date.now() - piperStart,
+              rootCause: "Model Piper Neural VITS browser gagal diunduh atau dieksekusi di WebAssembly.",
+              nextAction: "Periksa koneksi internet/CDN atau gunakan provider Gemini TTS / ElevenLabs / gTTS.",
+              fallbackStatus: "primary"
+            }
+          ],
+          shortSummary: "Piper Neural VITS gagal — klik Detail Error",
+          fullSummary: `Piper Neural VITS (browser) gagal:\n${safeErr}`,
+          startedAtMs
+        });
+        ttsDiagnosticsUI.recordReport(failReport);
         if (st) {
-          st.textContent = `⚠️ Neural ID gagal: ${String(piperErr?.message || "cek koneksi").slice(0, 52)}`;
+          ttsDiagnosticsUI.attachSceneStatusAction(st, failReport, "⚠️ Neural ID gagal", true);
           st.classList.remove("ready");
         }
         return null;
@@ -3238,6 +3391,7 @@ async function ensureSceneAudio(index, { forceRefresh = false } = {}) {
     const maxGeminiAttempts = isFreeGemini ? 3 : 1;
     let data = {};
     for (let ttsAttempt = 0; ttsAttempt < maxGeminiAttempts; ttsAttempt++) {
+      const reqStart = Date.now();
       try {
         const resp = await fetch("/api/tts", {
           method: "POST",
@@ -3258,13 +3412,74 @@ async function ensureSceneAudio(index, { forceRefresh = false } = {}) {
                 : lockedVideoVoiceSession.provider || "",
             disableModelRotation: true,
             allowGttsFallback: Boolean(keys.allowOfflineGtts),
-            // Keep priority strictly on 91% ElevenLabs Gemini voice during retries; only consider Piper Neural on final attempt if Gemini daily quota is truly gone
-            preferClientNeuralBackup: isFreeGemini && ttsAttempt === maxGeminiAttempts - 1 && !lockedVideoVoiceSession.provider
+            // Keep priority on 91% Gemini during retries, then allow ElevenLabs -> Piper fallback on final attempt even if an earlier scene used Gemini!
+            preferClientNeuralBackup: isFreeGemini && ttsAttempt === maxGeminiAttempts - 1
           })
         });
-        data = await resp.json().catch(() => ({ elevenlabsError: `HTTP ${resp.status}`, retryable: resp.status === 429 || resp.status >= 500 }));
+        const rawTxt = await resp.text().catch(() => "");
+        try {
+          data = rawTxt ? JSON.parse(rawTxt) : {};
+        } catch (parseErr) {
+          const safeRaw = sanitizeClientTtsLog(rawTxt.slice(0, 800));
+          data = {
+            ok: false,
+            status: resp.status || 502,
+            retryable: true,
+            error: `Endpoint /api/tts mengembalikan JSON tidak valid (HTTP ${resp.status}): ${parseErr.message}\nCuplikan: ${safeRaw}`,
+            elevenlabsError: `Respons /api/tts bukan JSON valid (HTTP ${resp.status})`,
+            diagnostics: buildMergedTtsReport({
+              sceneIndex: index,
+              overallStatus: "failed",
+              extraAttempts: [
+                {
+                  provider: effectiveProvider,
+                  model: effectiveGeminiModel || "api/tts",
+                  voice: keys.voicePreset || requestedVoiceId,
+                  status: "failed",
+                  httpStatus: resp.status || 502,
+                  errorCode: "INVALID_JSON",
+                  rawError: `JSON parse gagal (${parseErr.message}). Body:\n${safeRaw}`,
+                  durationMs: Date.now() - reqStart,
+                  retryNumber: ttsAttempt,
+                  rootCause: "Server /api/tts mengembalikan body non-JSON / rusak.",
+                  nextAction: ttsAttempt < maxGeminiAttempts - 1 ? "Retry request ke /api/tts" : "Buka Panel Diagnostik TTS",
+                  fallbackStatus: ttsAttempt > 0 ? "retry" : "primary"
+                }
+              ],
+              startedAtMs
+            })
+          };
+        }
       } catch (e) {
-        data = { elevenlabsError: e.message || "Gagal terhubung ke endpoint TTS", retryable: true };
+        const safeErr = sanitizeClientTtsLog(e?.message || "Gagal terhubung ke endpoint /api/tts");
+        data = {
+          ok: false,
+          status: 503,
+          retryable: true,
+          error: safeErr,
+          elevenlabsError: safeErr,
+          diagnostics: buildMergedTtsReport({
+            sceneIndex: index,
+            overallStatus: "failed",
+            extraAttempts: [
+              {
+                provider: effectiveProvider,
+                model: effectiveGeminiModel || "api/tts",
+                voice: keys.voicePreset || requestedVoiceId,
+                status: "failed",
+                httpStatus: 503,
+                errorCode: "NETWORK_ERROR",
+                rawError: safeErr,
+                durationMs: Date.now() - reqStart,
+                retryNumber: ttsAttempt,
+                rootCause: "Koneksi browser ke /api/tts terputus atau timeout.",
+                nextAction: ttsAttempt < maxGeminiAttempts - 1 ? "Retry dengan exponential backoff" : "Periksa koneksi / server",
+                fallbackStatus: ttsAttempt > 0 ? "retry" : "primary"
+              }
+            ],
+            startedAtMs
+          })
+        };
       }
 
       const gotAudio =
@@ -3273,27 +3488,117 @@ async function ensureSceneAudio(index, { forceRefresh = false } = {}) {
       if (gotAudio || data.provider === "piper_neural_backup") break;
       if (data.provider === "gtts_baritone" && keys.allowOfflineGtts) break;
 
+      if (Array.isArray(data.diagnostics?.attempts)) {
+        accumulatedAttempts.push(...data.diagnostics.attempts);
+      }
+
       const shouldRetry =
         isFreeGemini &&
         ttsAttempt < maxGeminiAttempts - 1 &&
-        (data.retryable || data.provider === "gemini-tts-rate-limit" || data.status === 429 || /429|rate.?limit|quota|timeout/i.test(String(data.elevenlabsError || data.error || "")));
+        (data.retryable || data.provider === "gemini-tts-rate-limit" || data.status === 429 || /429|rate.?limit|quota|timeout|json/i.test(String(data.elevenlabsError || data.error || "")));
       if (!shouldRetry) break;
 
-      const backoffMs = Math.min(5500, Math.max(1200, (Number(data.retryAfterMs) || 1800) * (ttsAttempt + 1)));
+      const serverRetryMs = Number(data.retryAfterMs) || 0;
+      const expBackoffMs = Math.round(1200 * Math.pow(2, ttsAttempt));
+      const backoffMs = Math.min(6000, Math.max(serverRetryMs || 1200, Math.min(expBackoffMs, 4200)));
       if (st) st.textContent = `⏳ Rate-limit sementara, coba ulang suara ~91% (${ttsAttempt + 2}/${maxGeminiAttempts})...`;
       await new Promise((r) => setTimeout(r, backoffMs));
     }
 
     if (data.provider === "piper_neural_backup") {
+      const piperStart = Date.now();
       try {
-        return await runPiperNeuralBackup(data.text || scene.narration, true);
+        return await runPiperNeuralBackup(data.text || scene.narration, true, data.diagnostics || null);
       } catch (piperErr) {
-        console.warn("Piper Neural backup gagal (gtts_baritone tetap nonaktif kecuali mode darurat dipilih manual):", piperErr);
-        if (st) {
-          st.textContent = `⚠️ Suara 91% sedang limit & Neural ID gagal — coba ulang sebentar lagi`;
-          st.classList.remove("ready");
+        const safePiperErr = sanitizeClientTtsLog(piperErr?.message || "Piper Neural VITS gagal di browser");
+        console.warn("Piper Neural backup gagal — mencoba Tier 4 gTTS Baritone:", safePiperErr);
+        const priorAttempts = [
+          ...accumulatedAttempts,
+          ...(Array.isArray(data.diagnostics?.attempts) ? data.diagnostics.attempts : []),
+          {
+            provider: "piper_neural",
+            model: "id_ID-news_tts-medium",
+            voice: "Neural ID (Piper VITS)",
+            status: "failed",
+            httpStatus: null,
+            errorCode: "PIPER_WASM_ERROR",
+            rawError: safePiperErr,
+            durationMs: Date.now() - piperStart,
+            rootCause: "Piper Neural VITS gagal dijalankan di browser (gagal unduh model ONNX/WASM atau runtime error).",
+            nextAction: "Mencoba fallback terakhir Tier 4: gTTS Baritone.",
+            fallbackStatus: "provider_fallback"
+          }
+        ];
+
+        // Tier 4 Last Resort: Try gTTS Baritone ONLY after Gemini + ElevenLabs + Piper ALL failed!
+        try {
+          if (st) st.textContent = "⏳ Piper gagal — mencoba cadangan terakhir gTTS Baritone...";
+          const gttsResp = await fetch("/api/tts", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              text: data.text || scene.narration,
+              voiceProvider: "gemini_free",
+              voicePreset: keys.voicePreset || "maou_overlord",
+              phase: scene.phase || "JADI",
+              allowGttsFallback: true,
+              fallbackStage: "gtts_after_piper_failed",
+              clientAttempts: priorAttempts,
+              requestId: data.requestId || ""
+            })
+          });
+          const gttsData = await gttsResp.json().catch(() => ({}));
+          if (gttsData.provider === "gtts_baritone" && (gttsData.audioSegmentsBase64?.length || gttsData.audioBase64)) {
+            return await buildGttsBaritoneEntry(gttsData, { allowEmergencyLastResort: true });
+          }
+          const finalReport = buildMergedTtsReport({
+            requestId: gttsData.requestId || data.requestId,
+            sceneIndex: index,
+            serverDiagnostics: gttsData.diagnostics || null,
+            extraAttempts: gttsData.diagnostics ? [] : priorAttempts,
+            overallStatus: "failed",
+            startedAtMs
+          });
+          ttsDiagnosticsUI.recordReport(finalReport);
+          if (st) {
+            ttsDiagnosticsUI.attachSceneStatusAction(st, finalReport, "⚠️ Semua provider TTS gagal", true);
+            st.classList.remove("ready");
+          }
+          if (dot) dot.classList.remove("active-el");
+          if (lbl) lbl.textContent = "TTS Gagal — klik 🔍 Detail Error untuk log lengkap";
+          return null;
+        } catch (gttsNetErr) {
+          const safeGttsErr = sanitizeClientTtsLog(gttsNetErr?.message || "gTTS fallback network error");
+          const finalReport = buildMergedTtsReport({
+            requestId: data.requestId,
+            sceneIndex: index,
+            extraAttempts: [
+              ...priorAttempts,
+              {
+                provider: "gtts_baritone",
+                model: "translate_tts+client_wsola_dsp",
+                voice: "Maou Baritone (gTTS)",
+                status: "failed",
+                httpStatus: 503,
+                errorCode: "NETWORK_ERROR",
+                rawError: safeGttsErr,
+                rootCause: "Fallback gTTS gagal terhubung ke endpoint /api/tts.",
+                nextAction: "Seluruh 4 provider TTS gagal; buka Panel Diagnostik TTS.",
+                fallbackStatus: "exhausted"
+              }
+            ],
+            overallStatus: "failed",
+            startedAtMs
+          });
+          ttsDiagnosticsUI.recordReport(finalReport);
+          if (st) {
+            ttsDiagnosticsUI.attachSceneStatusAction(st, finalReport, "⚠️ Semua provider TTS gagal", true);
+            st.classList.remove("ready");
+          }
+          if (dot) dot.classList.remove("active-el");
+          if (lbl) lbl.textContent = "TTS Gagal — klik 🔍 Detail Error untuk log lengkap";
+          return null;
         }
-        return null;
       }
     }
 
@@ -3310,7 +3615,7 @@ async function ensureSceneAudio(index, { forceRefresh = false } = {}) {
       if (actx.state === "suspended") {
         try {
           await actx.resume();
-        } catch { }
+        } catch {}
       }
 
       const arrayBuf = base64ToArrayBuffer(data.audioBase64);
@@ -3327,17 +3632,40 @@ async function ensureSceneAudio(index, { forceRefresh = false } = {}) {
       };
       applyVideoVoiceLockFromEntry(entry);
       sceneAudioBuffers.set(index, entry);
+      clientTtsAudioCache.set(clientCacheKey, entry);
+
+      const okReport = buildMergedTtsReport({
+        requestId: data.requestId,
+        sceneIndex: index,
+        serverDiagnostics: data.diagnostics || null,
+        extraAttempts: accumulatedAttempts.length && !data.diagnostics?.attempts?.length ? accumulatedAttempts : [],
+        overallStatus: data.cached ? "cached" : "success",
+        activeProvider: data.provider,
+        activeModel: entry.model,
+        activeVoice: data.voiceName || data.voiceId || "",
+        fallbackUsed: Boolean(data.fallbackUsed || (isFreeGemini && data.provider !== "gemini_free")),
+        fallbackReason: data.fallbackNotice || "",
+        cacheHit: Boolean(data.cached),
+        deduped: Boolean(data.deduped),
+        startedAtMs
+      });
+      ttsDiagnosticsUI.recordReport(okReport);
+
       if (st) {
+        let shortTxt = "";
         if (data.provider === "gemini_free") {
           const pct = data.estimatedMatchPct || 91;
-          st.textContent = `✅ Gratis ~${pct}% (${data.voiceName || "Algenib"} + DSP)`;
+          shortTxt = `✅ Gratis ~${pct}% (${data.voiceName || "Algenib"} + DSP)`;
         } else if (data.provider === "azure_neural") {
-          st.textContent = `✅ Neural ID (${data.voiceName || "ArdiNeural"})`;
+          shortTxt = `✅ Neural ID (${data.voiceName || "ArdiNeural"})`;
         } else {
-          st.textContent = data.voiceFallbackNote
-            ? `✅ ElevenLabs Deep Male (${data.voiceId})`
-            : `✅ ElevenLabs (${data.voiceId})`;
+          shortTxt = data.fallbackUsed
+            ? `🟡 Fallback ElevenLabs (${data.voiceId})`
+            : data.voiceFallbackNote
+              ? `✅ ElevenLabs Deep Male (${data.voiceId})`
+              : `✅ ElevenLabs (${data.voiceId})`;
         }
+        ttsDiagnosticsUI.attachSceneStatusAction(st, okReport, shortTxt, false);
         st.classList.add("ready");
       }
       if (dot) dot.classList.add("active-el");
@@ -3347,18 +3675,49 @@ async function ensureSceneAudio(index, { forceRefresh = false } = {}) {
             ? `Suara Gratis Terlatih (~${data.estimatedMatchPct || 91}% • ${data.voiceName || "Algenib"})`
             : data.provider === "azure_neural"
               ? `Cadangan Neural ID Aktif (${data.voiceName || "ArdiNeural"})`
-              : `ElevenLabs Active (${data.voiceId})`;
+              : data.fallbackUsed
+                ? `Fallback ElevenLabs Aktif (${data.voiceId})`
+                : `ElevenLabs Active (${data.voiceId})`;
       }
       return entry;
     }
 
-    const errMsg = data.elevenlabsError || data.error || "Gagal menghasilkan audio";
+    // Complete Failure: NEVER truncate error with .slice(0, 62) & NEVER synthesize silent audio!
+    const errMsg = sanitizeClientTtsLog(data.error || data.elevenlabsError || "Seluruh provider TTS gagal menghasilkan audio.");
+    const failReport = buildMergedTtsReport({
+      requestId: data.requestId,
+      sceneIndex: index,
+      serverDiagnostics: data.diagnostics || null,
+      extraAttempts: data.diagnostics?.attempts?.length
+        ? []
+        : [
+            ...accumulatedAttempts,
+            {
+              provider: effectiveProvider,
+              model: effectiveGeminiModel || "-",
+              voice: keys.voicePreset || requestedVoiceId,
+              status: "failed",
+              httpStatus: data.status || 500,
+              errorCode: data.provider === "gemini-tts-rate-limit" ? "RATE_LIMITED" : "PROVIDER_ERROR",
+              rawError: errMsg,
+              rootCause: "Provider TTS gagal menghasilkan audio setelah retry & fallback.",
+              nextAction: "Klik Detail Error untuk melihat riwayat provider dan salin log diagnostik.",
+              fallbackStatus: "exhausted"
+            }
+          ],
+      overallStatus: "failed",
+      shortSummary: data.shortSummary || data.diagnostics?.shortSummary || "Suara gagal — klik Detail Error",
+      fullSummary: data.diagnostics?.fullSummary || errMsg,
+      startedAtMs
+    });
+    ttsDiagnosticsUI.recordReport(failReport);
+
     if (st) {
-      st.textContent = `⚠️ Suara gagal: ${String(errMsg).slice(0, 62)}`;
+      ttsDiagnosticsUI.attachSceneStatusAction(st, failReport, `⚠️ ${failReport.shortSummary}`, true);
       st.classList.remove("ready");
     }
     if (dot) dot.classList.remove("active-el");
-    if (lbl) lbl.textContent = `TTS Error — cek API key di ⚙️ API & Voice`;
+    if (lbl) lbl.textContent = `TTS Error — klik 🔍 Detail Error untuk log lengkap`;
     return null;
   })();
 

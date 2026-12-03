@@ -44,6 +44,37 @@ import {
   solveSkinnedSingleArmIK
 } from "./animation-core/humanoid-animator.js";
 import { evaluateAudioDrivenViseme } from "./animation-core/viseme-lipsync.js";
+import {
+  buildNaturalReachArc,
+  computeTimeConsistentBlendAlpha
+} from "./animation-core/character-animation-foundation.js";
+import {
+  evaluateFacialExpressionState,
+  evaluateHeadLocalGaze,
+  evaluateNaturalBlink
+} from "./animation-core/facial-animation-engine.js";
+import {
+  buildDialogueActingPlan,
+  evaluateDialogueActingFrame,
+  composeLayeredHumanoidPose
+} from "./animation-core/dialogue-acting-director.js";
+import {
+  RENDER_QUALITY_PRESETS,
+  probeExperimentalWebGPU,
+  createCinematicStudioEnvMap,
+  createCharacterPbrTextures,
+  upgradeRigToCinematicPBR,
+  CinematicPostPipeline
+} from "./animation-core/cinematic-rendering-engine.js";
+import {
+  evaluateSecondaryMotionState,
+  applyRigSecondaryMotion,
+  DeterministicEnvironmentVFX
+} from "./animation-core/deterministic-physics-engine.js";
+import {
+  evaluateCinematicDirectorCamera,
+  directMaouNarrativeRole
+} from "./animation-core/cinematic-director-engine.js";
 
 const DRACO_DECODER_CDN_PATH =
   "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/gltf/";
@@ -2030,20 +2061,25 @@ export class Maou3DStage {
     });
     this.renderer.setSize(width, height, false);
     this.renderer.setPixelRatio(1);
+    if ("outputColorSpace" in this.renderer && THREE.SRGBColorSpace) {
+      this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    }
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.16;
+    this.renderQualityPreset = "cinematic";
+    this.webgpuProbe = probeExperimentalWebGPU();
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0xfff7ed);
 
-    // Procedural Studio HDRI Environment Map so PBR metals/glass/liquids reflect cleanly
+    // Phase 3: High-contrast Cinematic Studio Softbox PMREM Environment Map
     this.envMap = this.createStudioEnvMap();
     if (this.envMap) {
       this.scene.environment = this.envMap;
       if ("environmentIntensity" in this.scene) {
-        this.scene.environmentIntensity = 0.85;
+        this.scene.environmentIntensity = 0.92;
       }
     }
 
@@ -2059,16 +2095,18 @@ export class Maou3DStage {
     this.hemiLight = hemi;
 
     const sun = new THREE.DirectionalLight(0xfffbeb, 1.65);
-    sun.position.set(3.8, 7.2, 4.5);
+    sun.position.set(3.4, 6.8, 4.2);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.near = 0.5;
-    sun.shadow.camera.far = 20;
-    sun.shadow.camera.left = -3.8;
-    sun.shadow.camera.right = 3.8;
-    sun.shadow.camera.top = 3.8;
-    sun.shadow.camera.bottom = -3.8;
-    sun.shadow.bias = -0.0005;
+    sun.shadow.camera.far = 18;
+    sun.shadow.camera.left = -3.2;
+    sun.shadow.camera.right = 3.2;
+    sun.shadow.camera.top = 3.2;
+    sun.shadow.camera.bottom = -3.2;
+    sun.shadow.bias = -0.0003;
+    if ("normalBias" in sun.shadow) sun.shadow.normalBias = 0.018;
+    if ("radius" in sun.shadow) sun.shadow.radius = 2.8;
     this.scene.add(sun);
     this.sunLight = sun;
 
@@ -2126,6 +2164,11 @@ export class Maou3DStage {
     this.partnerWorker.root.position.set(0.52, 0.041, -0.34);
     this.scene.add(this.partnerWorker.root);
     this.characterRigs = [this.worker, this.partnerWorker];
+    this.charPbrTextures = createCharacterPbrTextures(THREE);
+    upgradeRigToCinematicPBR(THREE, this.worker, this.charPbrTextures);
+    upgradeRigToCinematicPBR(THREE, this.partnerWorker, this.charPbrTextures);
+    this.postPipeline = new CinematicPostPipeline(THREE, this.renderer, width, height, this.renderQualityPreset);
+    this.envVfx = new DeterministicEnvironmentVFX(THREE, this.scene);
     this.externalAdapters = new Map();
     this.sceneObjectStates = new Map();
 
@@ -2388,6 +2431,13 @@ export class Maou3DStage {
   /**
    * Resizes the WebGL drawing buffer and updates camera aspect for native 720p/1080p MP4 exports.
    */
+  setRenderQualityPreset(presetId = "cinematic") {
+    const chosen = RENDER_QUALITY_PRESETS[presetId] ? presetId : "cinematic";
+    this.renderQualityPreset = chosen;
+    this.postPipeline?.setQualityPreset?.(chosen);
+    return RENDER_QUALITY_PRESETS[chosen];
+  }
+
   resize(width, height) {
     const w = Math.max(1, Math.round(Number(width) || 540));
     const h = Math.max(1, Math.round(Number(height) || 960));
@@ -2396,60 +2446,13 @@ export class Maou3DStage {
     this.height = h;
     this.renderer.setPixelRatio(1);
     this.renderer.setSize(w, h, false);
+    this.postPipeline?.resize?.(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix?.();
   }
 
   createStudioEnvMap() {
-    if (typeof THREE.PMREMGenerator !== "function") return null;
-    try {
-      const pmrem = new THREE.PMREMGenerator(this.renderer);
-      const envScene = new THREE.Scene();
-      envScene.background = new THREE.Color(0xeef2f6);
-      const skylight = new THREE.Mesh(
-        new THREE.PlaneGeometry(16, 16),
-        new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide })
-      );
-      skylight.position.set(0, 8, 0);
-      skylight.rotation.x = Math.PI / 2;
-      envScene.add(skylight);
-
-      const warmKeyPanel = new THREE.Mesh(
-        new THREE.PlaneGeometry(12, 7),
-        new THREE.MeshBasicMaterial({ color: 0xfffbeb, side: THREE.DoubleSide })
-      );
-      warmKeyPanel.position.set(-8, 3, 2);
-      warmKeyPanel.rotation.y = Math.PI / 2;
-      envScene.add(warmKeyPanel);
-
-      const coolFillPanel = new THREE.Mesh(
-        new THREE.PlaneGeometry(12, 7),
-        new THREE.MeshBasicMaterial({ color: 0xe0f2fe, side: THREE.DoubleSide })
-      );
-      coolFillPanel.position.set(8, 3, 2);
-      coolFillPanel.rotation.y = -Math.PI / 2;
-      envScene.add(coolFillPanel);
-
-      const floorBounce = new THREE.Mesh(
-        new THREE.PlaneGeometry(16, 16),
-        new THREE.MeshBasicMaterial({ color: 0xd6c7b2, side: THREE.DoubleSide })
-      );
-      floorBounce.position.set(0, -6, 0);
-      floorBounce.rotation.x = -Math.PI / 2;
-      envScene.add(floorBounce);
-
-      const rt = pmrem.fromScene(envScene, 0.04);
-      pmrem.dispose();
-      envScene.traverse((c) => {
-        if (c.isMesh) {
-          c.geometry?.dispose?.();
-          c.material?.dispose?.();
-        }
-      });
-      return rt.texture;
-    } catch {
-      return null;
-    }
+    return createCinematicStudioEnvMap(THREE, this.renderer);
   }
 
   /**
@@ -2991,16 +2994,17 @@ export class Maou3DStage {
       desk.receiveShadow = true;
       this.dioramaGroup.add(desk);
 
-      // Centered Dark-Obsidian Cutting-Mat Blueprint Grid Pad (sits cleanly above beveled plinth!)
+      // Centered Dark-Obsidian Cutting-Mat Blueprint Grid Pad (calibrated albedo/emissive so real soft shadows POP!)
       const cutMat = new THREE.Mesh(
         new THREE.BoxGeometry(4.36, 0.018, 2.56),
         new THREE.MeshStandardMaterial({
           map: this.blueprintTex,
           emissiveMap: this.blueprintTex,
-          emissive: new THREE.Color(0xffffff),
-          emissiveIntensity: 0.45,
-          roughness: 0.38,
-          metalness: 0.12
+          emissive: new THREE.Color(0x94a3b8),
+          emissiveIntensity: 0.16,
+          roughness: 0.50,
+          metalness: 0.08,
+          envMapIntensity: 0.72
         })
       );
       cutMat.position.set(0, 0.032, 0.05);
@@ -4166,20 +4170,53 @@ export class Maou3DStage {
           [0.008, -h / 2], [r * 0.78, -h / 2], [r * 0.86, -h * 0.38], [r * 0.96, h * 0.36],
           [r * 1.04, h * 0.48], [r * 0.95, h * 0.5], [r * 0.88, h * 0.4], [r * 0.82, -h * 0.35]
         ], 30);
-        const cupMat = this.createPbrMaterial("plastic", baseColor, { roughness: 0.24, side: THREE.DoubleSide });
+        const pbrPlastic = this.pbrSets?.plastic;
+        const cupMat =
+          typeof THREE.MeshPhysicalMaterial === "function"
+            ? new THREE.MeshPhysicalMaterial({
+                color: baseColor,
+                map: pbrPlastic?.map || null,
+                bumpMap: pbrPlastic?.bumpMap || null,
+                bumpScale: 0.008,
+                roughnessMap: pbrPlastic?.roughnessMap || null,
+                roughness: 0.18,
+                metalness: 0.04,
+                clearcoat: 0.92,
+                clearcoatRoughness: 0.07,
+                envMapIntensity: 1.35,
+                side: THREE.DoubleSide
+              })
+            : this.createPbrMaterial("plastic", baseColor, { roughness: 0.24, side: THREE.DoubleSide });
         const cup = new THREE.Mesh(cupGeo, cupMat);
         cup.castShadow = true;
+        cup.receiveShadow = true;
         g.add(cup);
         const handleTube = Math.max(0.011, Math.min(0.02, h * 0.075));
         const handle = new THREE.Mesh(new THREE.TorusGeometry(h * 0.27, handleTube, 10, 20, Math.PI * 1.15), cupMat);
         handle.rotation.z = -Math.PI * 0.57;
         handle.position.x = r * 0.92;
+        handle.castShadow = true;
         g.add(handle);
+        const drinkMat =
+          typeof THREE.MeshPhysicalMaterial === "function"
+            ? new THREE.MeshPhysicalMaterial({
+                color: new THREE.Color(o.liquidColor || "#38bdf8"),
+                roughness: 0.06,
+                metalness: 0.04,
+                clearcoat: 1.0,
+                clearcoatRoughness: 0.04,
+                transparent: true,
+                opacity: 0.90,
+                envMapIntensity: 1.5
+              })
+            : new THREE.MeshStandardMaterial({ color: new THREE.Color(o.liquidColor || "#78350f"), roughness: 0.18 });
         const drink = new THREE.Mesh(
           new THREE.CylinderGeometry(r * 0.88, r * 0.88, Math.max(0.018, h * 0.12), 20),
-          new THREE.MeshStandardMaterial({ color: new THREE.Color(o.liquidColor || "#78350f"), roughness: 0.18 })
+          drinkMat
         );
         drink.position.y = h * 0.34;
+        drink.name = "cup_liquid_surface";
+        g.userData.liquidMesh = drink;
         g.add(drink);
         if (o.foam) {
           const foam = new THREE.Mesh(
@@ -4474,6 +4511,25 @@ export class Maou3DStage {
     const normSceneP = Math.max(0, Math.min(1, Math.max(0, sceneElapsedSec) / effSceneDur));
     const motionState = evaluateMotionTimeline(motionPlan, normSceneP);
     const activity = motionState.activity;
+    const dialogueActingPlan =
+      sceneData?.motionOverrides || !motionPlan?.dialogueActingPlan
+        ? buildDialogueActingPlan(sceneData, { activity, sceneIndex: Math.max(0, sceneNum - 1) })
+        : motionPlan.dialogueActingPlan;
+    const actingFrame = evaluateDialogueActingFrame(dialogueActingPlan, {
+      normSceneP,
+      tSec,
+      voiceEnergy: Math.max(0, Math.min(1, Number(voiceEnergy) || 0)),
+      ikActiveSides: {
+        left: activity === "lift_two_hands" || activity === "push_slide",
+        right:
+          activity === "pickup_drink" ||
+          activity === "pickup_inspect" ||
+          activity === "lift_two_hands" ||
+          activity === "push_slide" ||
+          activity === "drop_release" ||
+          activity === "character_handoff"
+      }
+    });
 
     // Enforce Character Consistency Lock materials on Ipul across all scenes
     if (this.worker?.materials && charLock?.appearance) {
@@ -4674,14 +4730,48 @@ export class Maou3DStage {
       dist = Math.max(dist, 3.45);
     }
 
+    // Phase 5: Intelligent Cinematic Storytelling Camera Director (dolly/tracking/pan/tilt/controlled zoom + Maou safe-zone framing!)
+    const directorMovement =
+      sceneData?.cameraOverrides?.movement && sceneData.cameraOverrides.movement !== "auto"
+        ? sceneData.cameraOverrides.movement
+        : sceneData?.cameraDirection?.movement ||
+          (shot === "tracking_shot"
+            ? "tracking_follow"
+            : shot === "closeup_drama" || shot === "extreme_closeup"
+              ? "controlled_zoom"
+              : shot === "orbit_inspect"
+                ? "orbit_showcase"
+                : shot === "hero_climax_push"
+                  ? "tilt_up"
+                  : shot === "wide_establishing"
+                    ? "pan_reveal"
+                    : "dolly_in");
+    const camDirector = evaluateCinematicDirectorCamera({
+      shot,
+      movement: directorMovement,
+      normSceneP,
+      presenterPlacement: sceneData?.presenter?.visible === false ? "hidden" : sceneData?.presenter?.placement || "none",
+      aspectRatio: this.width / Math.max(1, this.height),
+      baseFov: targetFov
+    });
+    const maouNarrative = directMaouNarrativeRole(sceneData, Math.max(0, sceneNum - 1), 4);
+    az = Math.max(-0.78, Math.min(0.78, az + camDirector.azDelta * 0.42));
+    elev = Math.max(0.06, Math.min(0.72, elev + camDirector.elevDelta * 0.45));
+    dist *= camDirector.distFactor;
+    if (Math.abs((this.camera.fov || targetFov) - camDirector.fov) > 0.15) {
+      this.camera.fov = camDirector.fov;
+      this.camera.updateProjectionMatrix?.();
+    }
+
     const activeDist = Math.max(2.65, dist * pushFactor * 1.06);
     const horizDist = activeDist * Math.cos(elev);
-    const camCenterX = isMultiChar ? 0.0 : bounds.cx;
-    const camCenterY = includeCharacterFrame
-      ? Math.max(camStageFloorY + 0.78, bounds.cy)
-      : isMultiChar
-        ? Math.max(0.76, bounds.cy)
-        : bounds.cy;
+    const camCenterX = (isMultiChar ? 0.0 : bounds.cx) + camDirector.lookOffsetX;
+    const camCenterY =
+      (includeCharacterFrame
+        ? Math.max(camStageFloorY + 0.78, bounds.cy)
+        : isMultiChar
+          ? Math.max(0.76, bounds.cy)
+          : bounds.cy) + camDirector.lookOffsetY;
     const camCenterZ = isMultiChar ? -0.24 : bounds.cz;
     const camX = camCenterX + Math.sin(az) * horizDist + shakeX + organicMicroX;
     const camY = camCenterY + Math.sin(elev) * activeDist + shakeY + organicMicroY;
@@ -4896,6 +4986,23 @@ export class Maou3DStage {
     const partnerLeftHandWorldVec = new THREE.Vector3();
     const partnerRightHandWorldVec = new THREE.Vector3();
     let handoffOwner = "ipul_worker";
+
+    // Phase 1: Framerate-independent time-consistent animation state blending!
+    const frameDtSec = Number.isFinite(this._lastAnimTSec) ? tSec - this._lastAnimTSec : 0;
+    this._lastAnimTSec = tSec;
+    const isContinuousFrame = frameDtSec > 0 && frameDtSec <= 0.35;
+    const stateTransitionKey = `${activity}:${motionState.stepId}:${action}:${phase}`;
+    if (stateTransitionKey !== this._lastAnimStateKey) {
+      this._lastAnimStateKey = stateTransitionKey;
+      this._stateBlendTimerSec = 0;
+    } else if (isContinuousFrame) {
+      this._stateBlendTimerSec = (this._stateBlendTimerSec || 0) + frameDtSec;
+    } else {
+      this._stateBlendTimerSec = 1.0;
+    }
+    const animBlendAlpha = isContinuousFrame
+      ? computeTimeConsistentBlendAlpha(frameDtSec, (this._stateBlendTimerSec || 0) < 0.28 ? 0.14 : 0.055)
+      : 1.0;
 
     if (isMultiChar && partnerRig) {
       // ======================================================================
@@ -5162,11 +5269,10 @@ export class Maou3DStage {
         partnerRig.leftIris.position.set(-0.005, -0.001, 0.022);
         partnerRig.rightIris.position.set(-0.005, -0.001, 0.022);
       }
-      // Subtle partner blink & natural smiling mouth
-      const pBlink = (((tSec + 1.5) % 3.7) + 3.7) % 3.7;
-      const pBlinkAmt = pBlink > 3.52 && pBlink < 3.66 ? Math.sin(((pBlink - 3.52) / 0.14) * Math.PI) : 0;
-      if (partnerRig.leftEyelid) partnerRig.leftEyelid.rotation.x = -0.78 + pBlinkAmt * 0.88;
-      if (partnerRig.rightEyelid) partnerRig.rightEyelid.rotation.x = -0.78 + pBlinkAmt * 0.88;
+      // Natural irregular partner blink & expressive mouth
+      const pBlinkState = evaluateNaturalBlink(tSec, { emotion: "explaining", seedOffset: 11 });
+      if (partnerRig.leftEyelid) partnerRig.leftEyelid.rotation.x = -0.78 + pBlinkState.blinkAmount * 0.90;
+      if (partnerRig.rightEyelid) partnerRig.rightEyelid.rotation.x = -0.78 + pBlinkState.blinkAmount * 0.90;
       if (partnerRig.mouthInner) {
         const partnerSpeaking = activity === "character_conversation" && motionState.stepId === "speaker_b_reply" ? 0.55 : 0.12;
         partnerRig.mouthInner.scale.set(1.0, 0.18 + partnerSpeaking * 0.45, 0.42);
@@ -5176,7 +5282,7 @@ export class Maou3DStage {
       if (partnerRig.leftHandSocket?.getWorldPosition) partnerRig.leftHandSocket.getWorldPosition(partnerLeftHandWorldVec);
       if (partnerRig.rightHandSocket?.getWorldPosition) partnerRig.rightHandSocket.getWorldPosition(partnerRightHandWorldVec);
       wk.toolGroup.visible = false;
-    } else if (activity === "walk_approach" || activity === "run_urgent") {
+    } else if (activity === "walk_approach" || activity === "walk_to_target" || activity === "run_urgent") {
       const isRun = activity === "run_urgent";
       wkPoseProfile = isRun ? "run_locomotion" : "walk_locomotion";
       const loco = motionPlan.locomotion || { startOffset: [-0.66, 0, -0.52], endOffset: [0.10, 0, -0.36], speedNorm: 1.0 };
@@ -5225,7 +5331,12 @@ export class Maou3DStage {
           speedNorm: moveEnvelope * (loco.speedNorm || 1.0),
           metrics: wkMetrics
         });
-        applyCanonicalPoseToSkinnedRig(wk, locoClip, { blendAlpha: sceneElapsedSec < 0.25 ? 0.45 : 1.0 });
+        const layeredLoco = composeLayeredHumanoidPose(locoClip, actingFrame, {
+          ikActiveSides: { left: true, right: true },
+          upperBodyWeight: 0.35,
+          headWeight: 0.55
+        });
+        applyCanonicalPoseToSkinnedRig(wk, layeredLoco, { blendAlpha: animBlendAlpha });
         allowAirborne = Boolean(locoClip.allowAirborne);
         fingerCurlLeft = locoClip.fingerCurlLeft;
         fingerCurlRight = locoClip.fingerCurlRight;
@@ -5236,16 +5347,12 @@ export class Maou3DStage {
         const brakeU = Math.min(1, (normSceneP - moveEnd) / Math.max(0.05, 1.0 - moveEnd));
         wk.root.rotation.y = travelHeading * (0.72 - brakeU * 0.32);
         const stopClip = evaluateHumanoidClip("stop", { tSec, progress: brakeU, metrics: wkMetrics });
-        applyCanonicalPoseToSkinnedRig(wk, stopClip, { blendAlpha: 0.65 });
+        applyCanonicalPoseToSkinnedRig(wk, stopClip, { blendAlpha: Math.min(animBlendAlpha, 0.55) });
       } else {
         // Settle idle stance at start/end of walk (soft knees, breathing spine/chest, relaxed shoulders!)
         wk.root.rotation.y = normSceneP < moveStart ? travelHeading * 0.55 : 0.14;
         const idleClip = evaluateHumanoidClip("idle", { tSec, intensity: workerEnergy, metrics: wkMetrics });
-        applyCanonicalPoseToSkinnedRig(wk, idleClip, { blendAlpha: 0.7 });
-        if (wk.spine) wk.spine.rotation.x += 0.06;
-        if (wk.chest) wk.chest.rotation.x += 0.05;
-        wk.rightArm.rotation.set(-0.56, 0.08, 0.10);
-        if (wk.rightForearm) wk.rightForearm.rotation.set(-0.46, 0, -0.06);
+        applyCanonicalPoseToSkinnedRig(wk, idleClip, { blendAlpha: Math.min(animBlendAlpha, 0.55) });
       }
       wk.toolGroup.visible = false;
     } else if (activity === "squat_hold") {
@@ -5262,7 +5369,7 @@ export class Maou3DStage {
       wkBaseZ = -0.32;
       wk.root.rotation.y = 0.42; // Front-3/4 view showcasing spine curve, knee deformation & flat sneaker soles!
       const squatClip = evaluateHumanoidClip("squat", { tSec, squatDepth, metrics: wkMetrics });
-      applyCanonicalPoseToSkinnedRig(wk, squatClip, { blendAlpha: 1.0 });
+      applyCanonicalPoseToSkinnedRig(wk, squatClip, { blendAlpha: animBlendAlpha });
       fingerCurlLeft = 0.16;
       fingerCurlRight = 0.16;
       wk.toolGroup.visible = false;
@@ -5276,7 +5383,7 @@ export class Maou3DStage {
         progress: normSceneP,
         metrics: wkMetrics
       });
-      applyCanonicalPoseToSkinnedRig(wk, jumpClip, { blendAlpha: 1.0 });
+      applyCanonicalPoseToSkinnedRig(wk, jumpClip, { blendAlpha: animBlendAlpha });
       allowAirborne = Boolean(jumpClip.allowAirborne);
       stretchY = motionState.stepId === "airborne_arc" ? 1.08 : 0.94;
       wk.toolGroup.visible = false;
@@ -5289,7 +5396,7 @@ export class Maou3DStage {
             ? 1.0
             : 1.0 - motionState.smoothU;
       const sitClip = evaluateHumanoidClip("sit", { tSec, sitAmt, metrics: wkMetrics });
-      applyCanonicalPoseToSkinnedRig(wk, sitClip, { blendAlpha: 1.0 });
+      applyCanonicalPoseToSkinnedRig(wk, sitClip, { blendAlpha: animBlendAlpha });
       wk.toolGroup.visible = false;
     } else if (isInteractiveActivity && interactiveNode) {
       // PHYSICAL HAND-OBJECT INTERACTION WITH ANALYTICAL SINGLE & SIMULTANEOUS TWO-HAND IK!
@@ -5364,7 +5471,12 @@ export class Maou3DStage {
           objectMassKg: gripSpec.massKg || 3.2,
           metrics: wkMetrics
         });
-        applyCanonicalPoseToSkinnedRig(wk, liftClip, { blendAlpha: 1.0 });
+        const layeredLift = composeLayeredHumanoidPose(liftClip, actingFrame, {
+          ikActiveSides: { left: true, right: true },
+          upperBodyWeight: 0.22,
+          headWeight: 0.50
+        });
+        applyCanonicalPoseToSkinnedRig(wk, layeredLift, { blendAlpha: animBlendAlpha });
         wk.root.position.set(wkBaseX, wkBaseY, wkBaseZ);
 
         // STAGE 4: Symmetric Left & Right Clavicle-Space Dual-Arm IK on exact crate side walls!
@@ -5395,7 +5507,8 @@ export class Maou3DStage {
           objectMassKg: gripSpec.massKg || 3.2,
           leftWristEuler: [0, 0.20, -0.18],
           rightWristEuler: [0, -0.20, 0.18],
-          clavicleFollow: 0.22
+          clavicleFollow: 0.22,
+          ikBlendAlpha: isContinuousFrame && sceneElapsedSec < 0.20 ? Math.max(0.32, animBlendAlpha) : 1.0
         });
         ikLeftReached = dualIk.left.reachedTarget;
         ikRightReached = dualIk.right.reachedTarget;
@@ -5415,7 +5528,7 @@ export class Maou3DStage {
 
         const effort = stId === "apply_push" ? 1.0 : stId === "hand_contact" ? 0.45 + 0.55 * su : stId === "follow_through" ? 0.55 * (1 - su) : 0.32;
         const pushClip = evaluateHumanoidClip("push", { tSec, effort, metrics: wkMetrics });
-        applyCanonicalPoseToSkinnedRig(wk, pushClip, { blendAlpha: 1.0 });
+        applyCanonicalPoseToSkinnedRig(wk, pushClip, { blendAlpha: animBlendAlpha });
         wk.root.position.set(wkBaseX, wkBaseY, wkBaseZ);
 
         // Press BOTH flat palms squarely onto the -X face of the box!
@@ -5453,7 +5566,12 @@ export class Maou3DStage {
         weightLeanComp = stId === "lift_object" || stId === "bring_to_mouth" || stId === "lift_inspect" ? -0.04 : 0;
 
         const reachClip = evaluateHumanoidClip("reach", { tSec, crouchFactor, metrics: wkMetrics });
-        applyCanonicalPoseToSkinnedRig(wk, reachClip, { blendAlpha: 1.0 });
+        const layeredReach = composeLayeredHumanoidPose(reachClip, actingFrame, {
+          ikActiveSides: { left: false, right: true },
+          upperBodyWeight: 0.72,
+          headWeight: 0.62
+        });
+        applyCanonicalPoseToSkinnedRig(wk, layeredReach, { blendAlpha: animBlendAlpha });
         if (wk.spine) wk.spine.rotation.x += weightLeanComp;
         wk.root.position.set(wkBaseX, wkBaseY, wkBaseZ);
 
@@ -5462,35 +5580,36 @@ export class Maou3DStage {
         let rightWristEuler = [0.04, 0, 0];
 
         if (stId === "look_at_object") {
-          handTargetWorld = [
-            wkBaseX + 0.24 + (objBase[0] - (wkBaseX + 0.24)) * su * 0.35,
-            stageFloorY + 0.62,
-            wkBaseZ + 0.18 + (objBase[2] - (wkBaseZ + 0.18)) * su * 0.35
-          ];
+          handTargetWorld = buildNaturalReachArc(
+            [wkBaseX + 0.24, stageFloorY + 0.62, wkBaseZ + 0.18],
+            [objBase[0], stageFloorY + 0.56, objBase[2] - 0.05],
+            su * 0.35,
+            { arcLiftY: 0.03, arcOutX: 0.025 }
+          );
         } else if (stId === "reach_hand_ik") {
-          const startReach = [wkBaseX + 0.24, stageFloorY + 0.56, wkBaseZ + 0.20];
-          handTargetWorld = [
-            startReach[0] + (objBase[0] - startReach[0]) * su,
-            startReach[1] + (graspY - startReach[1]) * su + Math.sin(su * Math.PI) * 0.06,
-            startReach[2] + (objBase[2] - 0.02 - startReach[2]) * su
-          ];
+          handTargetWorld = buildNaturalReachArc(
+            [wkBaseX + 0.24, stageFloorY + 0.56, wkBaseZ + 0.20],
+            [objBase[0], graspY, objBase[2] - 0.02],
+            su,
+            { arcLiftY: 0.07, arcOutX: 0.045, curve: "snappySakuga" }
+          );
         } else if (stId === "open_grasp") {
           handTargetWorld = [objBase[0], graspY, objBase[2] - 0.02];
         } else if (stId === "lift_object" || stId === "hold_high") {
-          const liftH = activity === "drop_release" ? 0.56 : 0.44 * su;
-          handTargetWorld = [objBase[0] - 0.02 * su, graspY + liftH, objBase[2] - 0.04 * su];
+          const liftH = activity === "drop_release" ? 0.56 : 0.62 * su;
+          handTargetWorld = [objBase[0] - 0.03 * su, graspY + liftH, objBase[2] - 0.04 * su];
         } else if (stId === "bring_to_mouth") {
-          // Calibrated sip target cleanly in front of lower lip — mug NEVER obscures eyes or forehead!
-          const mouthTarget = [wkBaseX + 0.04, wkBaseY + 1.02, wkBaseZ + 0.28];
-          const liftedPos = [objBase[0] - 0.02, graspY + 0.44, objBase[2] - 0.04];
-          const drinkArc = su < 0.75 ? Math.min(1, su / 0.42) : 1;
-          handTargetWorld = [
-            liftedPos[0] + (mouthTarget[0] - liftedPos[0]) * drinkArc,
-            liftedPos[1] + (mouthTarget[1] - liftedPos[1]) * drinkArc,
-            liftedPos[2] + (mouthTarget[2] - liftedPos[2]) * drinkArc
-          ];
+          // Phase 2 calibrated curved sip arc: lifts smoothly to genuine lower-lip height & holds steady!
+          const mouthTarget = [wkBaseX + 0.08, wkBaseY + 1.07, wkBaseZ + 0.26];
+          const liftedPos = [objBase[0] - 0.03, graspY + 0.62, objBase[2] - 0.04];
+          const drinkArc = Math.min(1, su / 0.32);
+          handTargetWorld = buildNaturalReachArc(liftedPos, mouthTarget, drinkArc, {
+            arcLiftY: 0.035,
+            arcOutX: 0.03,
+            curve: "easeOutExpo"
+          });
           gazeTargetWorld = [...handTargetWorld];
-          rightWristEuler = [-0.50 * drinkArc, 0, 0];
+          rightWristEuler = [-0.46 * drinkArc, 0, 0];
         } else if (stId === "lift_inspect") {
           const eyeInspectTarget = [wkBaseX + 0.10, wkBaseY + 0.90, wkBaseZ + 0.30];
           handTargetWorld = [
@@ -5500,12 +5619,12 @@ export class Maou3DStage {
           ];
           gazeTargetWorld = [...handTargetWorld];
         } else if (stId === "return_place" || stId === "place_back") {
-          const fromPos = [wkBaseX + 0.05, wkBaseY + 0.96, wkBaseZ + 0.28];
-          handTargetWorld = [
-            fromPos[0] + (objBase[0] - fromPos[0]) * su,
-            fromPos[1] + (graspY - fromPos[1]) * su,
-            fromPos[2] + (objBase[2] - 0.02 - fromPos[2]) * su
-          ];
+          const fromPos = [wkBaseX + 0.08, wkBaseY + 1.07, wkBaseZ + 0.26];
+          handTargetWorld = buildNaturalReachArc(fromPos, [objBase[0], graspY, objBase[2] - 0.02], su, {
+            arcLiftY: 0.03,
+            arcOutX: 0.02,
+            curve: "easeInOutCubic"
+          });
         } else if (stId === "open_release" || stId === "watch_fall_bounce") {
           const relaxU = stId === "watch_fall_bounce" ? Math.min(1, su * 1.4) : 0;
           handTargetWorld = [
@@ -5521,7 +5640,8 @@ export class Maou3DStage {
           upperLen: UPPER_ARM_LEN,
           lowerLen: LOWER_ARM_LEN,
           wristEuler: rightWristEuler,
-          clavicleFollow: 0.22
+          clavicleFollow: 0.22,
+          ikBlendAlpha: isContinuousFrame && sceneElapsedSec < 0.20 ? Math.max(0.32, animBlendAlpha) : 1.0
         });
         ikRightReached = ikRight.reachedTarget;
         ikReachedTarget = ikRight.reachedTarget;
@@ -5543,26 +5663,23 @@ export class Maou3DStage {
       stretchY = 1.0 + Math.cos(tSec * 3.5) * 0.032 * wkAmp;
       wk.toolGroup.visible = true;
     } else if (action === "panic" || action === "cover_ears" || phase === "TAPI") {
-      // TAPI / BAHAYA: Recoil backward, tense crouch shiver + subtle knee bend, BOTH hands clasping temples/head!
+      // TAPI / BAHAYA: Coordinated 25-bone panic recoil with smooth state blending!
       wkPoseProfile = "tapi_panic_headgrip";
-      const shiver = Math.sin(tSec * 15 * Math.sqrt(workerEnergy));
       const recoilPulse = Math.abs(Math.sin(tSec * 9.5 * Math.sqrt(workerEnergy)));
       wkRecoilZ = -0.14 - recoilPulse * 0.04 * wkAmp;
-      if (wk.leftLeg) wk.leftLeg.rotation.x = -0.22;
-      if (wk.rightLeg) wk.rightLeg.rotation.x = -0.18;
-      if (wk.leftKnee) wk.leftKnee.rotation.x = 0.36;
-      if (wk.rightKnee) wk.rightKnee.rotation.x = 0.32;
-      wk.hips.position.y = computeFootPlantedHipY({ thighLen: THIGH_LEN, shinLen: SHIN_LEN, soleOffset: SOLE_OFF, leftLeg: { hipRotX: -0.22, kneeRotX: 0.36 }, rightLeg: { hipRotX: -0.18, kneeRotX: 0.32 } });
-      wk.hips.rotation.set(-0.22 + shiver * 0.04, shiver * 0.16 * wkAmp, shiver * 0.05);
-      wk.leftArm.rotation.set(-1.52 + shiver * 0.08 * wkAmp, 0.26, -0.68);
-      wk.rightArm.rotation.set(-1.52 - shiver * 0.08 * wkAmp, -0.26, 0.68);
-      if (wk.leftForearm) wk.leftForearm.rotation.set(-1.44 + shiver * 0.08, 0, 0.62);
-      if (wk.rightForearm) wk.rightForearm.rotation.set(-1.44 - shiver * 0.08, 0, -0.62);
-      wk.head.rotation.set(-0.08, Math.sin(tSec * 12) * 0.34 * wkAmp, shiver * 0.1);
+      const panicClip = evaluateHumanoidClip("panic", { tSec, intensity: workerEnergy, wkAmp, metrics: wkMetrics });
+      const layeredPanic = composeLayeredHumanoidPose(panicClip, actingFrame, {
+        ikActiveSides: { left: false, right: false },
+        upperBodyWeight: 0.55,
+        headWeight: 0.65
+      });
+      applyCanonicalPoseToSkinnedRig(wk, layeredPanic, { blendAlpha: animBlendAlpha });
+      fingerCurlLeft = panicClip.fingerCurlLeft;
+      fingerCurlRight = panicClip.fingerCurlRight;
       stretchY = 0.94 + recoilPulse * 0.06 * wkAmp;
       wk.toolGroup.visible = false;
     } else if (action === "celebrate" || phase === "CLIMAX") {
-      // CLIMAX: Triumphant victory bounce positioned CLEAR of foreground props!
+      // CLIMAX: Coordinated 25-bone triumphant victory bounce with obstacle avoidance & smooth blending!
       wkPoseProfile = "climax_victory";
       allowAirborne = true;
       for (let ni = 0; ni < this.customNodes.length; ni++) {
@@ -5574,77 +5691,49 @@ export class Maou3DStage {
       }
       const jumpPhase = tSec * 7.8 * Math.sqrt(workerEnergy);
       const jump = Math.abs(Math.sin(jumpPhase));
-      const crouch = Math.max(0, -Math.cos(jumpPhase * 2)) * 0.25;
-      const pump = Math.sin(jumpPhase);
       wkRecoilZ = 0.02;
-      if (wk.leftLeg) wk.leftLeg.rotation.x = -crouch;
-      if (wk.rightLeg) wk.rightLeg.rotation.x = -crouch;
-      if (wk.leftKnee) wk.leftKnee.rotation.x = crouch * 1.8;
-      if (wk.rightKnee) wk.rightKnee.rotation.x = crouch * 1.8;
-      wk.hips.position.y = computeFootPlantedHipY({
-        thighLen: THIGH_LEN,
-        shinLen: SHIN_LEN,
-        soleOffset: SOLE_OFF,
-        leftLeg: { hipRotX: -crouch, kneeRotX: crouch * 1.8 },
-        rightLeg: { hipRotX: -crouch, kneeRotX: crouch * 1.8 },
-        airborneLiftY: jump * 0.15 * wkAmp
+      const celebClip = evaluateHumanoidClip("celebrate", { tSec, intensity: workerEnergy, wkAmp, metrics: wkMetrics });
+      const layeredCeleb = composeLayeredHumanoidPose(celebClip, actingFrame, {
+        ikActiveSides: { left: false, right: false },
+        upperBodyWeight: 0.50,
+        headWeight: 0.60
       });
-      wk.hips.rotation.set(-0.05, Math.sin(tSec * 3.8) * 0.22 * wkAmp, 0);
-      wk.leftArm.rotation.set(-2.68 + pump * 0.22 * wkAmp, 0, -0.44);
-      wk.rightArm.rotation.set(-2.68 - pump * 0.22 * wkAmp, 0, 0.44);
-      if (wk.leftForearm) wk.leftForearm.rotation.set(-0.22 + Math.cos(jumpPhase) * 0.16, 0, 0.1);
-      if (wk.rightForearm) wk.rightForearm.rotation.set(-0.22 - Math.cos(jumpPhase) * 0.16, 0, -0.1);
-      wk.head.rotation.set(-0.14, Math.sin(tSec * 3.2) * 0.2 * wkAmp, Math.sin(tSec * 4.2) * 0.07);
-      stretchY = 1.0 + (jump - 0.32) * 0.12 * wkAmp;
-      fingerCurlLeft = 0.9;
-      fingerCurlRight = 0.9;
+      applyCanonicalPoseToSkinnedRig(wk, layeredCeleb, { blendAlpha: animBlendAlpha });
+      fingerCurlLeft = celebClip.fingerCurlLeft;
+      fingerCurlRight = celebClip.fingerCurlRight;
+      stretchY = 1.0 + (jump - 0.32) * 0.10 * wkAmp;
       wk.toolGroup.visible = false;
     } else if (action === "inspect" || action === "pour" || phase === "HOOK") {
-      // HOOK: Curious forward lean-in, right hand reaching out to inspect/pour, left hand braced near hip!
+      // HOOK: Coordinated 25-bone curious inspect stance with lateral weight shift & smooth blending!
       wkPoseProfile = "hook_inspect_lean";
       const examine = Math.sin(tSec * 3.2 * workerEnergy);
-      const nod = Math.cos(tSec * 2.4 * workerEnergy);
       wkRecoilZ = 0.09;
-      if (wk.leftLeg) wk.leftLeg.rotation.x = -0.06;
-      if (wk.leftKnee) wk.leftKnee.rotation.x = 0.12;
-      wk.hips.position.y = computeFootPlantedHipY({ thighLen: THIGH_LEN, shinLen: SHIN_LEN, soleOffset: SOLE_OFF, leftLeg: { hipRotX: -0.06, kneeRotX: 0.12 }, rightLeg: { hipRotX: 0, kneeRotX: 0 } });
-      wk.hips.rotation.set(0.28 + examine * 0.04 * wkAmp, 0.14 + anticipationSway * 0.6, 0);
-      wk.leftArm.rotation.set(-0.34, 0, -0.34);
-      if (wk.leftForearm) wk.leftForearm.rotation.set(-0.98, 0, 0.32);
-      wk.rightArm.rotation.set(-1.26 + examine * 0.22 * wkAmp, 0.16, 0.08);
-      if (wk.rightForearm) wk.rightForearm.rotation.set(-0.46 + nod * 0.2 * wkAmp, 0, -0.06);
-      wk.head.rotation.set(0.22 + vEnergy * 0.04, examine * 0.24 * wkAmp, 0.14 * Math.sin(tSec * 1.9));
-      stretchY = 1.0 + examine * 0.028 * wkAmp;
+      const inspectClip = evaluateHumanoidClip("inspect", { tSec, intensity: workerEnergy, wkAmp, voiceEnergy: vEnergy, metrics: wkMetrics });
+      const layeredInspect = composeLayeredHumanoidPose(inspectClip, actingFrame, {
+        ikActiveSides: { left: false, right: false },
+        upperBodyWeight: 0.72,
+        headWeight: 0.70
+      });
+      applyCanonicalPoseToSkinnedRig(wk, layeredInspect, { blendAlpha: animBlendAlpha });
+      fingerCurlLeft = inspectClip.fingerCurlLeft;
+      fingerCurlRight = inspectClip.fingerCurlRight;
+      stretchY = 1.0 + examine * 0.026 * wkAmp;
       wk.toolGroup.visible = action === "pour" || this.worker.capingHat.visible;
     } else {
-      // JADI / SOLUSI (point_explain / build / stir / heat): Confident lively engineer stance with natural knee spring
+      // JADI / SOLUSI: Coordinated 25-bone confident engineer stance with wrist follow-through & lateral weight shift!
       wkPoseProfile = "jadi_point_operate";
-      const w = Math.sin(tSec * 5.0 * Math.sqrt(workerEnergy));
       const wAnt = Math.cos(tSec * 5.0 * Math.sqrt(workerEnergy));
-      const kneeBounce = Math.min(0.62, (0.5 + 0.5 * Math.sin(tSec * 4.4 * Math.sqrt(workerEnergy))) * 0.24 * wkAmp);
-      const jHip = -kneeBounce * 0.65;
-      const jKnee = kneeBounce * 1.25;
-      if (wk.leftLeg) wk.leftLeg.rotation.x = jHip;
-      if (wk.rightLeg) wk.rightLeg.rotation.x = jHip * 0.85;
-      if (wk.leftKnee) wk.leftKnee.rotation.x = jKnee;
-      if (wk.rightKnee) wk.rightKnee.rotation.x = jKnee * 0.85;
-      if (wk.leftAnkle) wk.leftAnkle.rotation.x = -(jHip + jKnee);
-      if (wk.rightAnkle) wk.rightAnkle.rotation.x = -(jHip + jKnee) * 0.85;
       wkRecoilZ = 0.02;
-      wk.hips.position.y = computeFootPlantedHipY({
-        thighLen: THIGH_LEN,
-        shinLen: SHIN_LEN,
-        soleOffset: SOLE_OFF,
-        leftLeg: { hipRotX: jHip, kneeRotX: jKnee },
-        rightLeg: { hipRotX: jHip * 0.85, kneeRotX: jKnee * 0.85 }
+      const pointClip = evaluateHumanoidClip("point_explain", { tSec, intensity: workerEnergy, wkAmp, voiceEnergy: vEnergy, metrics: wkMetrics });
+      const layeredPoint = composeLayeredHumanoidPose(pointClip, actingFrame, {
+        ikActiveSides: { left: false, right: false },
+        upperBodyWeight: 0.72,
+        headWeight: 0.70
       });
-      wk.hips.rotation.set(0.06 + w * 0.03 * wkAmp, -0.24 + anticipationSway * 0.55, 0);
-      wk.rightArm.rotation.set(-1.18 + w * 0.16 * wkAmp, -0.22, 0.42);
-      if (wk.rightForearm) wk.rightForearm.rotation.set(-0.28 + wAnt * 0.12 * wkAmp, 0, -0.08);
-      wk.leftArm.rotation.set(-0.72 - wAnt * 0.28 * wkAmp, 0.1, -0.18);
-      if (wk.leftForearm) wk.leftForearm.rotation.set(-0.88 + w * 0.32 * wkAmp, 0, 0.14);
-      wk.head.rotation.set(0.08 + w * 0.06 * wkAmp + vEnergy * 0.05, -0.14 + Math.sin(tSec * 2.2) * 0.14 * wkAmp, 0);
-      stretchY = 1.0 + wAnt * 0.035 * wkAmp + vEnergy * 0.026 + idleBreath * 0.5;
+      applyCanonicalPoseToSkinnedRig(wk, layeredPoint, { blendAlpha: animBlendAlpha });
+      fingerCurlLeft = pointClip.fingerCurlLeft;
+      fingerCurlRight = pointClip.fingerCurlRight;
+      stretchY = 1.0 + wAnt * 0.032 * wkAmp + vEnergy * 0.024 + idleBreath * 0.5;
       wk.toolGroup.visible = action === "stir" || action === "heat" || action === "build" || this.worker.capingHat.visible;
     }
 
@@ -5656,17 +5745,69 @@ export class Maou3DStage {
     if (wk.rightThumb) wk.rightThumb.rotation.z = 0.65 - fingerCurlRight * 0.48;
     if (wk.leftThumb) wk.leftThumb.rotation.z = -0.65 + fingerCurlLeft * 0.48;
 
-    // Coordinated Eye Iris Gaze Tracking toward active subject/object
+    // Phase 1 + 2: Coordinated Dialogue Gaze Mode (target_object / hand_action / audience_camera) + Head-Local 3D Eye Tracking!
+    if (actingFrame.gazeMode === "audience_camera" && !isInteractiveActivity) {
+      gazeTargetWorld = [this.camera.position.x, wkBaseY + 1.28, this.camera.position.z];
+    } else if (actingFrame.gazeMode === "target_object" && dialogueActingPlan?.objectFocus?.objectPos && !isInteractiveActivity) {
+      gazeTargetWorld = [...dialogueActingPlan.objectFocus.objectPos];
+    }
+    wk.root.updateMatrixWorld?.(true);
+    const gazeState = evaluateHeadLocalGaze(THREE, wk.head, gazeTargetWorld, tSec);
+    const gazeShiftSpeed =
+      Number.isFinite(this._lastGazeYaw) && isContinuousFrame
+        ? Math.abs(gazeState.yawAngle - this._lastGazeYaw) / Math.max(0.016, frameDtSec)
+        : 0;
+    this._lastGazeYaw = gazeState.yawAngle;
+
     if (wk.leftIris && wk.rightIris) {
-      const gx = Math.max(-0.008, Math.min(0.008, (gazeTargetWorld[0] - wkBaseX) * 0.012));
-      const gy = Math.max(-0.006, Math.min(0.006, (gazeTargetWorld[1] - (wkBaseY + 1.15)) * 0.01));
-      wk.leftIris.position.set(gx, -0.002 + gy, 0.022);
-      wk.rightIris.position.set(gx, -0.002 + gy, 0.022);
+      wk.leftIris.position.set(gazeState.irisX, -0.002 + gazeState.irisY, 0.022);
+      wk.rightIris.position.set(gazeState.irisX, -0.002 + gazeState.irisY, 0.022);
     }
 
-    // STAGE 3: Non-Overwriting Procedural Body Mechanics (breathing + automatic clavicle elevation for non-IK poses!)
+    const activeVisemeState =
+      visemeState ||
+      evaluateAudioDrivenViseme({
+        text: sceneData?.plainNarration || sceneData?.narration || "",
+        sceneElapsedSec,
+        sceneDurationSec: effSceneDur,
+        liveVoiceEnergy: vEnergy,
+        emotion: action === "panic" || phase === "TAPI" ? "panic" : action === "celebrate" || phase === "CLIMAX" ? "happy" : phase.toLowerCase()
+      });
+
+    // Phase 1 + 2: Unified Smooth Facial Emotion Blending + Natural Irregular Blinking + Dialogue Acting Accents!
+    const facialState = evaluateFacialExpressionState({
+      prevState: this._lastFacialState,
+      dtSec: isContinuousFrame ? frameDtSec : 0,
+      tSec,
+      phase,
+      action,
+      explicitEmotion:
+        sceneData?.motionOverrides?.emotion ||
+        motionPlan?.primaryEmotion ||
+        actingFrame.emotion ||
+        sceneData?.presenter?.expression ||
+        "",
+      narration: sceneData?.narration || sceneData?.plainNarration || "",
+      sceneElapsedSec,
+      sceneDurationSec: effSceneDur,
+      visemeState: activeVisemeState,
+      gazeShiftSpeed,
+      seedOffset: 0
+    });
+    this._lastFacialState = facialState;
+
+    // STAGE 3: Non-Overwriting Procedural Body Mechanics (breathing + clavicle coupling + eye-leads-head neck/head!)
     if (!usedClavicleIk) {
-      applyProceduralBodyAdjustments(wk, { tSec, workerEnergy, wkAmp, skipClavicleAuto: false, skipBreathing: false });
+      applyProceduralBodyAdjustments(wk, {
+        tSec,
+        workerEnergy,
+        wkAmp,
+        skipClavicleAuto: false,
+        skipBreathing: false,
+        headLeadYaw: gazeState.headLeadYaw * 0.45,
+        headLeadPitch: gazeState.headLeadPitch * 0.35,
+        headTiltBias: facialState.headTiltBias
+      });
     }
     if (isMultiChar && partnerRig?.root?.visible && activity !== "character_handoff" && activity !== "character_handshake") {
       applyProceduralBodyAdjustments(partnerRig, { tSec, workerEnergy, wkAmp, skipClavicleAuto: false, skipBreathing: false });
@@ -5724,44 +5865,25 @@ export class Maou3DStage {
       this.camera.lookAt(this.cameraTarget);
     }
 
-    // Expressive Facial Rig: Natural Blink + Mood Eyebrows + Real Audio-Driven Viseme Mouth (A, I, U, E, O, closed)!
-    const blinkCycle = ((tSec % 3.4) + 3.4) % 3.4;
-    const blinkAmount = blinkCycle > 3.22 && blinkCycle < 3.36 ? Math.sin(((blinkCycle - 3.22) / 0.14) * Math.PI) : 0;
-    const isPanicFace = action === "panic" || action === "cover_ears" || phase === "TAPI";
-    const isHappyFace = action === "celebrate" || phase === "CLIMAX";
-    const happySquint = isHappyFace ? 0.14 : 0;
-    const lidRotX = -0.78 + happySquint + blinkAmount * 0.88;
-    if (wk.leftEyelid) wk.leftEyelid.rotation.x = lidRotX;
-    if (wk.rightEyelid) wk.rightEyelid.rotation.x = lidRotX;
-
-    const activeVisemeState =
-      visemeState ||
-      evaluateAudioDrivenViseme({
-        text: sceneData?.plainNarration || sceneData?.narration || "",
-        sceneElapsedSec,
-        sceneDurationSec: effSceneDur,
-        liveVoiceEnergy: vEnergy,
-        emotion: isPanicFace ? "panic" : isHappyFace ? "happy" : phase.toLowerCase()
-      });
+    // Expressive Facial Rig: Smoothly-Blended 7 Emotions + Natural Irregular Blink + Duchenne Lower Lid + Asymmetric Brows!
+    const isPanicFace = facialState.emotion === "panic" || facialState.emotion === "shock";
+    const isHappyFace = facialState.emotion === "happy" || facialState.emotion === "eureka";
+    if (wk.leftEyelid) wk.leftEyelid.rotation.x = facialState.finalUpperLidRotX;
+    if (wk.rightEyelid) wk.rightEyelid.rotation.x = facialState.finalUpperLidRotX;
+    if (wk.leftLowerLid && wk.rightLowerLid) {
+      const lowerRotX = 0.44 - facialState.lowerLidSquint * 0.68;
+      wk.leftLowerLid.rotation.x = lowerRotX;
+      wk.rightLowerLid.rotation.x = lowerRotX;
+    }
+    if (wk.blushMat) {
+      wk.blushMat.opacity = facialState.blushOpacity;
+    }
 
     if (wk.leftBrow && wk.rightBrow) {
-      const browBeat = (activeVisemeState.jawOpen || 0) * 0.012;
-      if (isPanicFace) {
-        wk.leftBrow.position.y = 0.098 + browBeat * 0.4;
-        wk.rightBrow.position.y = 0.098 + browBeat * 0.4;
-        wk.leftBrow.rotation.z = Math.PI / 2 + 0.34;
-        wk.rightBrow.rotation.z = Math.PI / 2 - 0.34;
-      } else if (isHappyFace) {
-        wk.leftBrow.position.y = 0.102 + browBeat * 0.4;
-        wk.rightBrow.position.y = 0.102 + browBeat * 0.4;
-        wk.leftBrow.rotation.z = Math.PI / 2 + 0.14;
-        wk.rightBrow.rotation.z = Math.PI / 2 - 0.14;
-      } else {
-        wk.leftBrow.position.y = 0.088 + browBeat;
-        wk.rightBrow.position.y = 0.088 + browBeat;
-        wk.leftBrow.rotation.z = Math.PI / 2 - 0.12;
-        wk.rightBrow.rotation.z = Math.PI / 2 + 0.12;
-      }
+      wk.leftBrow.position.y = facialState.leftBrowY;
+      wk.rightBrow.position.y = facialState.rightBrowY;
+      wk.leftBrow.rotation.z = Math.PI / 2 + facialState.leftBrowTilt;
+      wk.rightBrow.rotation.z = Math.PI / 2 + facialState.rightBrowTilt;
     }
 
     if (wk.mouthInner && wk.mouthSmileBar) {
@@ -6580,6 +6702,45 @@ export class Maou3DStage {
         handWorldPos: [rightHandWorldVec.x, rightHandWorldVec.y, rightHandWorldVec.z]
       },
       interactedObject: interactedObjectTelemetry,
+      footContact: {
+        floorY: wkBaseY,
+        leftFootMinY: primaryFootMetrics.leftFootMinY,
+        rightFootMinY: primaryFootMetrics.rightFootMinY
+      },
+      ik: {
+        leftReached: ikLeftReached,
+        rightReached: ikRightReached,
+        reachedTarget: ikReachedTarget,
+        handToObjectErrorM: interactedObjectTelemetry?.handToObjectDist ?? 0
+      },
+      facial: {
+        emotion: facialState.emotion,
+        blinkAmount: facialState.blinkAmount,
+        isBlinking: facialState.isBlinking,
+        dialogueAccent: facialState.dialogueAccent,
+        gazeIrisX: gazeState.irisX,
+        gazeIrisY: gazeState.irisY
+      },
+      motionIntelligence: {
+        intent: actingFrame.intent,
+        beatId: actingFrame.beatId,
+        gestureLayer: actingFrame.gestureLayer,
+        gazeMode: actingFrame.gazeMode,
+        vocalEmphasis: actingFrame.vocalEmphasis,
+        activeCueWord: actingFrame.activeCueWord,
+        variationSignature: actingFrame.variationSignature,
+        manualLocked: Boolean(dialogueActingPlan?.manualLocked),
+        mugMouthDistanceM:
+          interactedObjectTelemetry?.kind === "cup_mug"
+            ? Number(
+                Math.hypot(
+                  (interactedObjectTelemetry.pos?.[0] ?? 0) - (wk.root.position.x + 0.08),
+                  (interactedObjectTelemetry.pos?.[1] ?? 0) - (wk.root.position.y + 1.07),
+                  (interactedObjectTelemetry.pos?.[2] ?? 0) - (wk.root.position.z + 0.26)
+                ).toFixed(4)
+              )
+            : null
+      },
       fishes: [
         ...(p.fishes || []).map((f) => ({
           source: "curated",
@@ -6607,7 +6768,72 @@ export class Maou3DStage {
     };
 
     this.updateAmbientParticles(tSec, phase);
-    this.renderer.render(this.scene, this.camera);
+
+    // Phase 4: Deterministic Secondary Motion (Hair Bangs, Hoodie Drawstrings, Liquid Slosh) + Environmental VFX!
+    const prevPos = this._prevWorkerPos || [wk.root.position.x, wk.root.position.y, wk.root.position.z];
+    const dtPhys = isContinuousFrame ? Math.max(0.016, frameDtSec) : 0.033;
+    const hSpeed = isContinuousFrame
+      ? Math.hypot(wk.root.position.x - prevPos[0], wk.root.position.z - prevPos[2]) / dtPhys
+      : 0;
+    const vVel = isContinuousFrame ? (wk.root.position.y - prevPos[1]) / dtPhys : 0;
+    this._prevWorkerPos = [wk.root.position.x, wk.root.position.y, wk.root.position.z];
+
+    const secMotionState = evaluateSecondaryMotionState({
+      tSec,
+      activity,
+      voiceEnergy: vEnergy,
+      verticalVel: vVel,
+      horizontalSpeed: hSpeed,
+      headYaw: wk.head?.rotation?.y || 0,
+      headPitch: wk.head?.rotation?.x || 0,
+      carriedAccelX: isInteractiveActivity ? Math.sin(tSec * 4.5) * 0.65 : 0,
+      carriedAccelY: isInteractiveActivity ? Math.cos(tSec * 3.8) * 0.45 : 0
+    });
+    applyRigSecondaryMotion(wk, secMotionState);
+    const envVfxCounts = this.envVfx
+      ? this.envVfx.update({
+          tSec,
+          sceneElapsedSec,
+          phase,
+          activity,
+          skyMode,
+          stageFloorY,
+          workerPos: [wk.root.position.x, wk.root.position.y, wk.root.position.z],
+          customNodes: this.customNodes,
+          secondaryState: secMotionState
+        })
+      : { steam: 0, water: 0, fire: 0, dust: 0 };
+
+    const activeDofAperture =
+      shot === "extreme_closeup" ? 0.44 : shot === "closeup_drama" ? 0.34 : shot === "wide_establishing" ? 0.12 : 0.22;
+    const postResult = this.postPipeline
+      ? this.postPipeline.render(this.scene, this.camera, { dofAperture: activeDofAperture, phase })
+      : (this.renderer.render(this.scene, this.camera), { postApplied: false, preset: "direct" });
+    if (this.lastFrameTelemetry) {
+      this.lastFrameTelemetry.rendering = {
+        backend: "webgl2",
+        webgpuExperimentalAvailable: Boolean(this.webgpuProbe?.webgpuExperimentalAvailable),
+        qualityPreset: this.renderQualityPreset,
+        postApplied: Boolean(postResult?.postApplied),
+        dofAmount: postResult?.dofAmount ?? 0,
+        physicalPbrActive: Boolean(this.worker?.isCinematicPBR),
+        shadowMapEnabled: Boolean(this.renderer?.shadowMap?.enabled),
+        toneMappingExposure: this.renderer?.toneMappingExposure ?? 1.16
+      };
+      this.lastFrameTelemetry.physics = {
+        deterministic: true,
+        secondaryMotion: secMotionState,
+        envVfx: envVfxCounts
+      };
+      this.lastFrameTelemetry.cinematicDirector = {
+        shot,
+        movement: camDirector.movement,
+        fov: camDirector.fov,
+        lookOffsetX: camDirector.lookOffsetX,
+        maouRole: maouNarrative.role,
+        stageAxisClamped: camDirector.stageAxisClamped
+      };
+    }
 
     // Project active 3D hero/interacted object world coordinates into real screen-space [0..1, 0..1]
     // so Maou Virtual Presenter's Dynamic Focus Pointer tracks the exact 3D subject across 9:16, 1:1 & 16:9!
