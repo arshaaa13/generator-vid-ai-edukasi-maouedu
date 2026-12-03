@@ -697,3 +697,148 @@ export function applyQcRepairSuggestion(script, suggestion) {
   }
   return { applied: false };
 }
+
+/**
+ * Post-Phase-6 Creative World & Natural Action Quality Audit.
+ * Evaluates:
+ *  - Validated Scene Specification structural plausibility (no floating structures, valid ladder/clearance)
+ *  - Construction progression monotonicity (pit depth, brick courses, filter, water level never jump backward)
+ *  - Zero object/animal teleportation across consecutive frames
+ *  - Hand-to-tool contact alignment (<= 0.08m)
+ *  - Species-appropriate non-rigid animal motion (koi multi-segment spine undulation >= 0.15 rad, habitat bounds)
+ *  - Visual luminance/contrast health (camera not obscured/crushed)
+ */
+export function auditCreativeAndActionQuality({
+  sceneSpec = null,
+  telemetryFrames = [],
+  visualSnapshots = []
+} = {}) {
+  const defects = [];
+  let creativeScore = 100;
+  let actionScore = 100;
+  let constructionScore = 100;
+  let livingWorldScore = 100;
+
+  const cwFrames = (telemetryFrames || []).filter((f) => f?.creativeWorld);
+
+  // 1. Scene Specification Structural Validation
+  if (sceneSpec) {
+    if (!sceneSpec.validation?.valid) {
+      creativeScore -= 25;
+      defects.push({ domain: "creative", severity: "critical", code: "SPEC_SPATIAL_INVALID", message: "Scene specification failed structural spatial validation." });
+    }
+    if ((sceneSpec.validation?.semanticCompletenessScore ?? 0) < 75) {
+      creativeScore -= 15;
+      defects.push({ domain: "creative", severity: "warning", code: "LOW_SEMANTIC_COMPLETENESS", message: `Semantic completeness score low (${sceneSpec.validation?.semanticCompletenessScore}).` });
+    }
+  }
+
+  // 2. Progressive Construction Monotonicity & Teleportation Check
+  let prevOverall = -1;
+  let maxToolErr = 0;
+  let maxKoiFlex = 0;
+  let koiVisibleFrames = 0;
+  let outOfBoundsEvents = 0;
+  let monotonicViolations = 0;
+  const lifecycleStagesSeen = new Set();
+
+  for (const f of cwFrames) {
+    const cw = f.creativeWorld;
+    if (cw.lifecycleStage) lifecycleStagesSeen.add(cw.lifecycleStage);
+    if (cw.activeTool && cw.activeTool !== "none" && Number.isFinite(cw.handToToolErrorM)) {
+      maxToolErr = Math.max(maxToolErr, cw.handToToolErrorM);
+    }
+    if (cw.construction?.isProgressiveConstruction) {
+      const ov = Number(cw.construction.overallBuildProgress ?? 0);
+      if (prevOverall >= 0 && ov + 0.005 < prevOverall) {
+        monotonicViolations++;
+      }
+      prevOverall = Math.max(prevOverall, ov);
+    }
+    if (cw.livingBehavior) {
+      if (cw.livingBehavior.activeKoiCount > 0) {
+        koiVisibleFrames++;
+        maxKoiFlex = Math.max(maxKoiFlex, Number(cw.livingBehavior.maxKoiSpineUndulationRad || 0));
+      }
+      outOfBoundsEvents += Number(cw.livingBehavior.koiOutOfBoundsCount || 0) + Number(cw.livingBehavior.chickenOutOfBoundsCount || 0);
+    }
+  }
+
+  if (monotonicViolations > 0) {
+    constructionScore -= 25;
+    defects.push({
+      domain: "construction",
+      severity: "critical",
+      code: "CONSTRUCTION_DISCONTINUITY",
+      message: `Progressive construction regressed backward ${monotonicViolations} time(s).`
+    });
+  }
+  if (maxToolErr > 0.08) {
+    actionScore -= 22;
+    defects.push({
+      domain: "action",
+      severity: "critical",
+      code: "HAND_TOOL_MISALIGNMENT",
+      message: `Handheld tool drifted ${(maxToolErr * 100).toFixed(1)} cm away from character hand socket.`
+    });
+  }
+  if (koiVisibleFrames > 0 && maxKoiFlex < 0.15) {
+    livingWorldScore -= 25;
+    defects.push({
+      domain: "living_world",
+      severity: "critical",
+      code: "RIGID_FISH_SWIMMING",
+      message: `Visible koi fish showed insufficient spine undulation (${maxKoiFlex.toFixed(3)} rad < 0.15 rad).`
+    });
+  }
+  if (outOfBoundsEvents > 0) {
+    livingWorldScore -= 20;
+    defects.push({
+      domain: "living_world",
+      severity: "warning",
+      code: "ANIMAL_HABITAT_ESCAPE",
+      message: `Living entity exited habitat bounds ${outOfBoundsEvents} time(s).`
+    });
+  }
+
+  // 3. Camera / Visibility Exposure Audit on Visual Snapshots
+  let obscuredCount = 0;
+  for (const snap of visualSnapshots || []) {
+    if (!snap) continue;
+    if (snap.meanLuma < 0.07 || snap.contrastStd < 0.05) obscuredCount++;
+  }
+  if (obscuredCount > 0) {
+    creativeScore -= 18;
+    defects.push({
+      domain: "camera",
+      severity: "warning",
+      code: "CAMERA_OBSCURED_OR_FLAT",
+      message: `${obscuredCount} snapshot(s) had crushed exposure or obscured flat contrast.`
+    });
+  }
+
+  const overallScore = Math.round(
+    creativeScore * 0.25 + actionScore * 0.25 + constructionScore * 0.25 + livingWorldScore * 0.25
+  );
+
+  return {
+    passed: defects.filter((d) => d.severity === "critical").length === 0 && overallScore >= 82,
+    overallScore,
+    scores: {
+      creativeCoherence: creativeScore,
+      naturalAction: actionScore,
+      constructionContinuity: constructionScore,
+      livingWorldSimulation: livingWorldScore
+    },
+    diagnostics: {
+      framesAudited: cwFrames.length,
+      lifecycleStagesObserved: Array.from(lifecycleStagesSeen),
+      monotonicViolations,
+      maxHandToToolErrorM: Number(maxToolErr.toFixed(4)),
+      maxKoiSpineUndulationRad: Number(maxKoiFlex.toFixed(4)),
+      outOfBoundsEvents,
+      obscuredSnapshots: obscuredCount
+    },
+    defects
+  };
+}

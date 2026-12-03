@@ -1,0 +1,119 @@
+{
+  "version": 1,
+  "baseWidth": 896,
+  "baseHeight": 1200,
+  "poses": {
+    "pose_default_smirk": {
+      "eyeAnchorNorm": {
+        "x": 0.38393,
+        "y": 0.265,
+        "w": 0.21875,
+        "h": 0.05333
+      },
+      "mouthAnchorNorm": {
+        "x": 0.42634,
+        "y": 0.33667,
+        "w": 0.1317,
+        "h": 0.055
+      },
+      "eyeSprites": {
+        "eyes_open": "/assets/mappa/maou_facial_sprites/pose_default_smirk/eyes_open.png",
+        "eyes_half_closed": "/assets/mappa/maou_facial_sprites/pose_default_smirk/eyes_half_closed.png",
+        "eyes_closed": "/assets/mappa/maou_facial_sprites/pose_default_smirk/eyes_closed.png",
+        "eyes_reopening": "/assets/mappa/maou_facial_sprites/pose_default_smirk/eyes_reopening.png"
+      },
+      "mouthSprites": {
+        "CLOSED": "/assets/mappa/maou_facial_sprites/pose_default_smirk/mouth_CLOSED.png",
+        "A": "/assets/mappa/maou_facial_sprites/pose_default_smirk/mouth_A.png",
+        "I": "/assets/mappa/maou_facial_sprites/pose_default_smirk/mouth_I.png",
+        "U": "/assets/mappa/maou_facial_sprites/pose_default_smirk/mouth_U.png",
+        "E": "/assets/mappa/maou_facial_sprites/pose_default_smirk/mouth_E.png",
+        "O": "/assets/mappa/maou_facial_sprites/pose_default_smirk/mouth_O.png"
+      }
+    },
+    "pose_explaining": {
+      "eyeAnchorNorm": {
+        "x": 0.29688,
+        "y": 0.27167,
+        "w": 0.21429,
+        "h": 0.05333
+      },
+      "mouthAnchorNorm": {
+        "x": 0.33929,
+        "y": 0.34333,
+        "w": 0.1317,
+        "h": 0.055
+      },
+      "eyeSprites": {
+        "eyes_open": "/assets/mappa/maou_facial_sprites/pose_explaining/eyes_open.png",
+        "eyes_half_closed": "/assets/mappa/maou_facial_sprites/pose_explaining/eyes_half_closed.png",
+        "eyes_closed": "/assets/mappa/maou_facial_sprites/pose_explaining/eyes_closed.png",
+        "eyes_reopening": "/assets/mappa/maou_facial_sprites/pose_explaining/eyes_reopening.png"
+      },
+      "mouthSprites": {
+        "CLOSED": "/assets/mappa/maou_facial_sprites/pose_explaining/mouth_CLOSED.png",
+        "A": "/assets/mappa/maou_facial_sprites/pose_explaining/mouth_A.png",
+        "I": "/assets/mappa/maou_facial_sprites/pose_explaining/mouth_I.png",
+        "U": "/assets/mappa/maou_facial_sprites/pose_explaining/mouth_U.png",
+        "E": "/assets/mappa/maou_facial_sprites/pose_explaining/mouth_E.png",
+        "O": "/assets/mappa/maou_facial_sprites/pose_explaining/mouth_O.png"
+      }
+    },
+    "pose_climax_domain": {
+      "eyeAnchorNorm": {
+        "x": 0.36607,
+        "y": 0.30333,
+        "w": 0.25893,
+        "h": 0.06167
+      },
+      "mouthAnchorNorm": {
+        "x": 0.42634,
+        "y": 0.405,
+        "w": 0.13839,
+        "h": 0.05667
+      },
+      "eyeSprites": {
+        "eyes_open": "/assets/mappa/maou_facial_sprites/pose_climax_domain/eyes_open.png",
+        "eyes_half_closed": "/assets/mappa/maou_facial_sprites/pose_climax_domain/eyes_half_closed.png",
+        "eyes_closed": "/assets/mappa/maou_facial_sprites/pose_climax_domain/eyes_closed.png",
+        "eyes_reopening": "/assets/mappa/maou_facial_sprites/pose_climax_domain/eyes_reopening.png"
+      },
+      "mouthSprites": {
+        "CLOSED": "/assets/mappa/maou_facial_sprites/pose_climax_domain/mouth_CLOSED.png",
+        "A": "/assets/mappa/maou_facial_sprites/pose_climax_domain/mouth_A.png",
+        "I": "/assets/mappa/maou_facial_sprites/pose_climax_domain/mouth_I.png",
+        "U": "/assets/mappa/maou_facial_sprites/pose_climax_domain/mouth_U.png",
+        "E": "/assets/mappa/maou_facial_sprites/pose_climax_domain/mouth_E.png",
+        "O": "/assets/mappa/maou_facial_sprites/pose_climax_domain/mouth_O.png"
+      }
+    },
+    "pose_shock_panic": {
+      "eyeAnchorNorm": {
+        "x": 0.36607,
+        "y": 0.30333,
+        "w": 0.25893,
+        "h": 0.06167
+      },
+      "mouthAnchorNorm": {
+        "x": 0.42634,
+        "y": 0.405,
+        "w": 0.13839,
+        "h": 0.05667
+      },
+      "eyeSprites": {
+        "eyes_open": "/assets/mappa/maou_facial_sprites/pose_climax_domain/eyes_open.png",
+        "eyes_half_closed": "/assets/mappa/maou_facial_sprites/pose_climax_domain/eyes_half_closed.png",
+        "eyes_closed": "/assets/mappa/maou_facial_sprites/pose_climax_domain/eyes_closed.png",
+        "eyes_reopening": "/assets/mappa/maou_facial_sprites/pose_climax_domain/eyes_reopening.png"
+      },
+      "mouthSprites": {
+        "CLOSED": "/assets/mappa/maou_facial_sprites/pose_climax_domain/mouth_CLOSED.png",
+        "A": "/assets/mappa/maou_facial_sprites/pose_climax_domain/mouth_A.png",
+        "I": "/assets/mappa/maou_facial_sprites/pose_climax_domain/mouth_I.png",
+        "U": "/assets/mappa/maou_facial_sprites/pose_climax_domain/mouth_U.png",
+        "E": "/assets/mappa/maou_facial_sprites/pose_climax_domain/mouth_E.png",
+        "O": "/assets/mappa/maou_facial_sprites/pose_climax_domain/mouth_O.png"
+      }
+    }
+  }
+}

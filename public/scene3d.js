@@ -75,6 +75,11 @@ import {
   evaluateCinematicDirectorCamera,
   directMaouNarrativeRole
 } from "./animation-core/cinematic-director-engine.js";
+import { planCreativeSceneSpecification } from "./animation-core/creative-world-intelligence.js";
+import { buildCreativeWorldFromSpec } from "./animation-core/procedural-world-builder.js";
+import { evaluateNaturalActionFrame } from "./animation-core/natural-action-director.js";
+import { updateProgressiveConstructionState } from "./animation-core/construction-sequence-engine.js";
+import { updateLivingEnvironmentBehavior } from "./animation-core/environment-behavior-engine.js";
 
 const DRACO_DECODER_CDN_PATH =
   "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/gltf/";
@@ -2620,6 +2625,7 @@ export class Maou3DStage {
     this.customParticles = [];
     this.customVectors = [];
     this.contactShadows = [];
+    this.creativeWorld = null;
   }
 
   // Unified MaouEdu Sovereign Diorama Environments (Surface aligned cleanly at Y = 0.0!)
@@ -3089,6 +3095,56 @@ export class Maou3DStage {
     const phase = scene?.phase || "HOOK";
     const hero = visual.heroObject || "custom_stage";
     const s3d = visual.stage3d || {};
+
+    // 0. CREATIVE WORLD INTELLIGENCE & PROCEDURAL 3D WORLD BUILDER (Post-Phase-6 Additive Path!)
+    if (hero === "creative_world" || s3d.creativeSpec || scene?.creativeSpec) {
+      const spec =
+        scene?.creativeSpec ||
+        s3d.creativeSpec ||
+        planCreativeSceneSpecification(cleanTopic || scene?.narration || "", {
+          artDirection: s3d.artDirection || null,
+          forceConstructionSequence: Boolean(s3d.progressiveConstruction)
+        });
+      const mood = spec?.lighting?.mood || "day_garden";
+      const darkMood = mood === "aquarium_glow" || mood === "geothermal_glow" || mood === "space_station" || mood === "studio_lab" || mood === "industrial_warm";
+      // Use clean studio day lighting base (never spawn outdoor stars indoors or crush dark floors!)
+      this.applySkyLighting("day");
+      const ad = spec?.artDirection || {};
+      if (!darkMood && ad.skyTop) {
+        this.scene.background = new THREE.Color(ad.skyTop);
+        this.scene.fog = new THREE.FogExp2(ad.fogColor || ad.skyHorizon || ad.skyTop, ad.fogDensity || 0.011);
+      } else if (mood === "geothermal_glow") {
+        this.scene.background = new THREE.Color(0x1b2236);
+        this.scene.fog = new THREE.FogExp2(0x1f293d, 0.014);
+      } else if (mood === "aquarium_glow") {
+        this.scene.background = new THREE.Color(0x162b47);
+        this.scene.fog = new THREE.FogExp2(0x193252, 0.012);
+      } else if (mood === "studio_lab" || mood === "industrial_warm") {
+        this.scene.background = new THREE.Color(0x283548);
+        this.scene.fog = new THREE.FogExp2(0x283548, 0.011);
+      }
+      if (this.sunLight) {
+        this.sunLight.color.setHex(ad.sunColor || 0xfff8e7);
+        this.sunLight.intensity = darkMood ? 1.85 : (ad.sunIntensity || 1.75);
+      }
+      if (this.hemiLight) {
+        this.hemiLight.intensity = darkMood ? 1.48 : (ad.hemiIntensity || 1.05);
+      }
+      if (this.fillLight) {
+        this.fillLight.intensity = darkMood ? 1.05 : 0.65;
+      }
+      if (this.rimLight) {
+        this.rimLight.color.setHex(mood === "geothermal_glow" ? 0x22d3ee : (ad.rimColor || 0xf59e0b));
+        this.rimLight.intensity = darkMood ? 1.35 : (ad.rimIntensity || 0.80);
+      }
+      this.worker.capingHat.visible = false;
+      this.worker.chefHat.visible = false;
+      this.creativeWorld = buildCreativeWorldFromSpec(THREE, spec);
+      this.dioramaGroup.add(this.creativeWorld.root);
+      this.dioramaParts.focusTarget = this.creativeWorld.root;
+      return;
+    }
+
     const envType =
       s3d.environment ||
       (hero === "ice_cream"
@@ -4405,6 +4461,9 @@ export class Maou3DStage {
   }
 
   computeActiveBounds(visual, hero, envType, shot) {
+    if ((hero === "creative_world" || this.creativeWorld) && this.creativeWorld?.cameraBounds) {
+      return this.creativeWorld.cameraBounds;
+    }
     const isPresetBoundHero =
       hero === "bitcoin_bunker" ||
       hero === "supersonic_jet" ||
@@ -4494,12 +4553,69 @@ export class Maou3DStage {
     const sceneNum = sceneData?.sceneNumber || 1;
     const hero = visual.heroObject || "custom_stage";
     const skyMode = visual.stage3d?.skyMode || "day";
-    const worldKey =
-      hero === "custom_stage"
+    const creativeSpecInput = sceneData?.creativeSpec || visual.stage3d?.creativeSpec || null;
+    const isCreativeWorldMode = hero === "creative_world" || Boolean(creativeSpecInput);
+    const creativeWorldId =
+      creativeSpecInput?.concept?.environmentCategory ||
+      visual.stage3d?.creativeWorldId ||
+      String(topicText || "world").trim().toLowerCase().slice(0, 48);
+    const worldKey = isCreativeWorldMode
+      ? `creative::${creativeWorldId}::${creativeSpecInput?.artDirection?.id || visual.stage3d?.artDirection || "std"}`
+      : hero === "custom_stage"
         ? `custom::${topicText}::${sceneNum}::${skyMode}`
         : `${hero}::${visual.setting || "std"}::${skyMode}::${visual.solutionVisual || "none"}::${visual.problemVisual || "none"}`;
 
     this.buildDiorama(worldKey, sceneData, topicText);
+
+    // Evaluate Post-Phase-6 Creative World Natural Action, Progressive Construction & Living Behaviors!
+    let creativeActionFrame = null;
+    let creativeConstructionTelemetry = null;
+    let creativeBehaviorTelemetry = null;
+    if (isCreativeWorldMode && this.creativeWorld) {
+      const cwSpec = this.creativeWorld.spec;
+      const stages = cwSpec?.motionPlan?.stages || [];
+      const rawStageIdx = Number.isInteger(sceneData?.creativeStageIndex)
+        ? sceneData.creativeStageIndex
+        : Number.isInteger(visual.stage3d?.creativeStageIndex)
+          ? visual.stage3d.creativeStageIndex
+          : Math.min(Math.max(0, stages.length - 1), Math.max(0, sceneNum - 1));
+      const activeStage = stages[rawStageIdx] || stages[0] || { action: "walk_inspect_structure" };
+      const stageAction =
+        sceneData?.creativeAction ||
+        visual.stage3d?.creativeAction ||
+        activeStage.action ||
+        "walk_inspect_structure";
+      const effDurCw = Math.max(1.6, Number(sceneDurationSec || activeStage.durationSec) || 3.2);
+      const stageP = Math.max(0, Math.min(1, Math.max(0, sceneElapsedSec) / effDurCw));
+      const isProg =
+        sceneData?.progressiveConstruction !== undefined
+          ? Boolean(sceneData.progressiveConstruction)
+          : visual.stage3d?.progressiveConstruction !== undefined
+            ? Boolean(visual.stage3d.progressiveConstruction)
+            : Boolean(cwSpec?.motionPlan?.isProgressiveConstruction);
+
+      creativeActionFrame = evaluateNaturalActionFrame({
+        actionType: stageAction,
+        stageProgress: stageP,
+        tSec,
+        spec: cwSpec
+      });
+      creativeConstructionTelemetry = updateProgressiveConstructionState({
+        handles: this.creativeWorld,
+        category: cwSpec?.concept?.environmentCategory || "koi_pond",
+        isProgressiveConstruction: isProg,
+        stageIndex: rawStageIdx,
+        stageProgress: stageP,
+        actionFrame: creativeActionFrame,
+        tSec
+      });
+      creativeBehaviorTelemetry = updateLivingEnvironmentBehavior({
+        handles: this.creativeWorld,
+        tSec,
+        actionFrame: creativeActionFrame,
+        constructionTelemetry: creativeConstructionTelemetry
+      });
+    }
 
     // Resolve Character Consistency Lock & AI Motion Intelligence timeline for this frame
     const charLock =
@@ -5004,7 +5120,87 @@ export class Maou3DStage {
       ? computeTimeConsistentBlendAlpha(frameDtSec, (this._stateBlendTimerSec || 0) < 0.28 ? 0.14 : 0.055)
       : 1.0;
 
-    if (isMultiChar && partnerRig) {
+    let creativeHandToToolErrorM = 0;
+
+    if (isCreativeWorldMode && this.creativeWorld && creativeActionFrame) {
+      // ======================================================================
+      // POST-PHASE-6 NATURAL ACTION DIRECTOR + GROUNDED IK + TOOL ALIGNMENT
+      // ======================================================================
+      wkPoseProfile = `creative_${creativeActionFrame.actionType}`;
+      usedClavicleIk = creativeActionFrame.ikMode !== "none";
+      const cwCat = this.creativeWorld.spec?.concept?.environmentCategory || "";
+      const standingOnDeck = cwCat === "koi_pond" && creativeActionFrame.rootPos[0] > 1.15;
+      wkBaseX = creativeActionFrame.rootPos[0];
+      wkBaseY = standingOnDeck ? 0.14 : 0.0;
+      wkBaseZ = creativeActionFrame.rootPos[2];
+      wk.root.rotation.y = creativeActionFrame.yaw;
+      wk.toolGroup.visible = false;
+
+      if (creativeActionFrame.isWalking) {
+        const walkClip = evaluateHumanoidClip("walk", {
+          tSec: creativeActionFrame.walkCyclePhase * 0.28,
+          stride: 0.72,
+          metrics: wkMetrics
+        });
+        applyCanonicalPoseToSkinnedRig(wk, walkClip, { blendAlpha: animBlendAlpha });
+      } else {
+        const workClip = evaluateHumanoidClip("reach", {
+          tSec,
+          crouchFactor: Math.max(0, Math.min(1, creativeActionFrame.crouchDepth * 4.5)),
+          metrics: wkMetrics
+        });
+        applyCanonicalPoseToSkinnedRig(wk, workClip, { blendAlpha: animBlendAlpha });
+      }
+      if (wk.spine) {
+        wk.spine.rotation.x += creativeActionFrame.spineLeanX;
+        wk.spine.rotation.y += creativeActionFrame.spineYaw;
+      }
+      wk.root.position.set(wkBaseX, wkBaseY, wkBaseZ);
+
+      if (creativeActionFrame.ikMode === "dual" && creativeActionFrame.leftHandWorld && creativeActionFrame.rightHandWorld) {
+        const dualIk = solveSkinnedDualArmIK(THREE, wk, {
+          leftTargetWorld: [
+            creativeActionFrame.leftHandWorld[0],
+            creativeActionFrame.leftHandWorld[1] + wkBaseY,
+            creativeActionFrame.leftHandWorld[2]
+          ],
+          rightTargetWorld: [
+            creativeActionFrame.rightHandWorld[0],
+            creativeActionFrame.rightHandWorld[1] + wkBaseY,
+            creativeActionFrame.rightHandWorld[2]
+          ],
+          upperLen: UPPER_ARM_LEN,
+          lowerLen: LOWER_ARM_LEN,
+          objectMassKg: 2.2,
+          leftWristEuler: [0, 0.16, -0.14],
+          rightWristEuler: [0, -0.16, 0.14],
+          clavicleFollow: 0.24,
+          ikBlendAlpha: isContinuousFrame && sceneElapsedSec < 0.18 ? Math.max(0.35, animBlendAlpha) : 1.0
+        });
+        ikLeftReached = dualIk.left.reachedTarget;
+        ikRightReached = dualIk.right.reachedTarget;
+        ikReachedTarget = dualIk.bothReached || dualIk.right.reachedTarget;
+      } else if (creativeActionFrame.ikMode === "right" && creativeActionFrame.rightHandWorld) {
+        const ikR = solveSkinnedSingleArmIK(THREE, wk, {
+          side: "right",
+          targetWorld: [
+            creativeActionFrame.rightHandWorld[0],
+            creativeActionFrame.rightHandWorld[1] + wkBaseY,
+            creativeActionFrame.rightHandWorld[2]
+          ],
+          upperLen: UPPER_ARM_LEN,
+          lowerLen: LOWER_ARM_LEN,
+          wristEuler: [0.06, 0, 0],
+          clavicleFollow: 0.22,
+          ikBlendAlpha: isContinuousFrame && sceneElapsedSec < 0.18 ? Math.max(0.35, animBlendAlpha) : 1.0
+        });
+        ikRightReached = ikR.reachedTarget;
+        ikReachedTarget = ikR.reachedTarget;
+      }
+      fingerCurlLeft = creativeActionFrame.fingerCurlLeft;
+      fingerCurlRight = creativeActionFrame.fingerCurlRight;
+      gazeTargetWorld = creativeActionFrame.headTargetWorld || [0, 0.5, 0];
+    } else if (isMultiChar && partnerRig) {
       // ======================================================================
       // MULTI-CHARACTER INTERACTION ENGINE (Dynamic characterRigCount = 2!)
       // Supports: character_conversation, character_handshake, character_handoff,
@@ -5843,6 +6039,42 @@ export class Maou3DStage {
       wk.rightHandSocket.getWorldPosition(rightHandWorldVec);
     } else {
       rightHandWorldVec.set(wkBaseX + 0.25, wkBaseY + 0.85, wkBaseZ + 0.25);
+    }
+
+    // Align active Creative World handheld tool directly to solved hand world sockets (ZERO detachment!)
+    if (isCreativeWorldMode && this.creativeWorld?.tools && creativeActionFrame) {
+      const toolsMap = this.creativeWorld.tools;
+      const activeToolName = creativeActionFrame.activeTool || "none";
+      for (const [tName, tMesh] of Object.entries(toolsMap)) {
+        tMesh.visible = tName === activeToolName;
+      }
+      const activeMesh = toolsMap[activeToolName];
+      if (activeMesh && activeMesh.visible) {
+        if (creativeActionFrame.ikMode === "dual") {
+          const mx = (leftHandWorldVec.x + rightHandWorldVec.x) * 0.5;
+          const my = (leftHandWorldVec.y + rightHandWorldVec.y) * 0.5;
+          const mz = (leftHandWorldVec.z + rightHandWorldVec.z) * 0.5;
+          activeMesh.position.set(mx, my, mz);
+          if (activeToolName === "brick") {
+            activeMesh.rotation.set(0, wk.root.rotation.y + Math.PI * 0.5, 0);
+          } else {
+            const dx = rightHandWorldVec.x - leftHandWorldVec.x;
+            const dy = rightHandWorldVec.y - leftHandWorldVec.y;
+            const dz = rightHandWorldVec.z - leftHandWorldVec.z;
+            const len = Math.max(0.08, Math.hypot(dx, dy, dz));
+            activeMesh.rotation.set(Math.atan2(dz, Math.max(0.06, dy)), 0, -Math.atan2(dx, Math.max(0.06, dy)));
+            if (len < 0.01) activeMesh.rotation.set(...(creativeActionFrame.toolRot || [0, 0, 0]));
+          }
+          creativeHandToToolErrorM = Number(
+            Math.hypot(activeMesh.position.x - mx, activeMesh.position.y - my, activeMesh.position.z - mz).toFixed(4)
+          );
+        } else {
+          activeMesh.position.copy(rightHandWorldVec);
+          const tr = creativeActionFrame.toolRot || [0, 0, 0];
+          activeMesh.rotation.set(tr[0], tr[1], tr[2]);
+          creativeHandToToolErrorM = Number(activeMesh.position.distanceTo(rightHandWorldVec).toFixed(4));
+        }
+      }
     }
 
     // If camera is tracking_shot or extreme_closeup, steer camera look/position smoothly to follow character!
@@ -6833,6 +7065,22 @@ export class Maou3DStage {
         maouRole: maouNarrative.role,
         stageAxisClamped: camDirector.stageAxisClamped
       };
+      if (isCreativeWorldMode && this.creativeWorld) {
+        this.lastFrameTelemetry.creativeWorld = {
+          category: this.creativeWorld.spec?.concept?.environmentCategory || "unknown",
+          isSynthesizedNovel: Boolean(this.creativeWorld.spec?.concept?.isSynthesizedNovel),
+          artDirection: this.creativeWorld.spec?.artDirection?.id || "premium_stylized_3d",
+          validationScore: this.creativeWorld.spec?.validation?.semanticCompletenessScore ?? 0,
+          validationPassed: Boolean(this.creativeWorld.spec?.validation?.valid),
+          actionType: creativeActionFrame?.actionType || "idle",
+          lifecycleStage: creativeActionFrame?.lifecycleStage || "idle",
+          footPlanted: Boolean(creativeActionFrame?.footPlanted),
+          activeTool: creativeActionFrame?.activeTool || "none",
+          handToToolErrorM: creativeHandToToolErrorM,
+          construction: creativeConstructionTelemetry,
+          livingBehavior: creativeBehaviorTelemetry
+        };
+      }
     }
 
     // Project active 3D hero/interacted object world coordinates into real screen-space [0..1, 0..1]

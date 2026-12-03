@@ -10,6 +10,7 @@ import {
   inferAiScenePresenter,
   normalizeScale
 } from "./maou-presenter-controller.js";
+import { sharedMaouFacialController } from "./maou-sprite-facial-controller.js";
 
 export function initMaouPresenterUI({
   controller,
@@ -25,6 +26,8 @@ export function initMaouPresenterUI({
   const expressionSelect = document.getElementById("presenterExpressionSelect");
   const gestureSelect = document.getElementById("presenterGestureSelect");
   const focusPointerCheck = document.getElementById("togglePresenterFocusPointer");
+  const eyeBlinkCheck = document.getElementById("toggleMaouEyeBlink");
+  const lipSyncCheck = document.getElementById("toggleMaouLipSync");
   const sceneContextBadge = document.getElementById("presenterSceneContextBadge");
   const resetSceneAutoBtn = document.getElementById("presenterResetSceneAutoBtn");
   const controlsGrid = document.getElementById("presenterControlsGrid");
@@ -84,6 +87,9 @@ export function initMaouPresenterUI({
     }
 
     syncLegacyCheckbox();
+    const fPrefs = sharedMaouFacialController.getPrefs();
+    if (eyeBlinkCheck) eyeBlinkCheck.checked = Boolean(fPrefs.enableEyeBlinking);
+    if (lipSyncCheck) lipSyncCheck.checked = Boolean(fPrefs.enableLipSync);
   }
 
   function applyFieldChange(patch) {
@@ -178,6 +184,15 @@ export function initMaouPresenterUI({
     const checked = Boolean(toggleMcOverlay.checked);
     controller.setConfig({ mode: checked ? "with_presenter" : "without_presenter" });
     renderUI();
+    onChange(controller.getConfig(), getActiveScene());
+  });
+
+  eyeBlinkCheck?.addEventListener("change", () => {
+    sharedMaouFacialController.setPrefs({ enableEyeBlinking: Boolean(eyeBlinkCheck.checked) });
+    onChange(controller.getConfig(), getActiveScene());
+  });
+  lipSyncCheck?.addEventListener("change", () => {
+    sharedMaouFacialController.setPrefs({ enableLipSync: Boolean(lipSyncCheck.checked) });
     onChange(controller.getConfig(), getActiveScene());
   });
 

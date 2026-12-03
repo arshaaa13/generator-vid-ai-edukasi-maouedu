@@ -8,9 +8,9 @@
 // 5. Living 12fps On-Twos Host choreography (speech-reactive lip-flap, eye-blink, golden eye glint) + snappy 0.15s Whip/Zoom-Punch cuts
 
 import { MappaSatsuei2DWebGL } from "/video-engine/mappa-satsuei-2d-webgl.js";
-import { drawAnimeVisemeMouth2D, evaluateAudioDrivenViseme } from "/animation-core/viseme-lipsync.js";
+import { evaluateAudioDrivenViseme } from "/animation-core/viseme-lipsync.js";
 import { evaluateAdvanced2DMotion } from "/animation-core/character-animation-foundation.js";
-import { evaluateNaturalBlink } from "/animation-core/facial-animation-engine.js";
+import { sharedMaouFacialController } from "/presenter/maou-sprite-facial-controller.js";
 import {
   drawExpressionMicroOverlay,
   drawDynamicFocusPointer,
@@ -456,10 +456,8 @@ export function drawLiving2DAnimeHostCel(ctx, charImg, poseKey, x, y, drawW, dra
     ctx.restore();
   }
 
-  // 2. Real Audio-Driven Phoneme & Viseme Lip-Sync (A, I, U, E, O, closed) synced to ElevenLabs / Algenib AudioBuffer!
-  const mx = ox + lm.mouth[0] * drawW;
-  const my = oy + lm.mouth[1] * drawH;
-  const mw = lm.mouthW * drawW;
+  // 2 & 3. Sprite-Based Independent Eye Blinking + Audio-Driven Viseme Lip-Sync (ZERO procedural black eyelid / geometric mouth artifacts!)
+  const facialCtrl = motionOpts?.facialController || sharedMaouFacialController;
   const activeVisemeState =
     motionOpts?.visemeState ||
     evaluateAudioDrivenViseme({
@@ -476,75 +474,41 @@ export function drawLiving2DAnimeHostCel(ctx, charImg, poseKey, x, y, drawW, dra
               ? "explaining"
               : "sarcastic"
     });
-  if (activeVisemeState && (activeVisemeState.isSpeaking || activeVisemeState.jawOpen >= 0.08)) {
-    drawAnimeVisemeMouth2D(ctx, {
-      x: mx,
-      y: my,
-      baseW: mw,
-      visemeState: activeVisemeState,
-      poseKey
-    });
-  }
 
-  // 3. Natural Irregular Human/Anime Blinking (half-lid ease + full-lid lash line + occasional double-blink!)
-  const blinkState2D = evaluateNaturalBlink(step12, {
-    emotion: poseKey === "pose_shock_panic" ? "shock" : motionOpts?.expression || "explaining",
-    seedOffset: 3
+  const facialRender = facialCtrl.renderFacialLayers(ctx, {
+    poseKey,
+    ox,
+    oy,
+    drawW,
+    drawH,
+    tSec: Number.isFinite(motionOpts?.exactTimeSec) ? motionOpts.exactTimeSec : step12,
+    sceneElapsedSec: Number.isFinite(motionOpts?.sceneElapsedSec) ? motionOpts.sceneElapsedSec : step12 % 4.0,
+    sceneDurationSec: Number.isFinite(motionOpts?.sceneDurationSec) ? motionOpts.sceneDurationSec : 4.2,
+    voiceEnergy: clamp01(voiceEnergy),
+    visemeState: activeVisemeState,
+    expression: motionOpts?.expression || (poseKey === "pose_shock_panic" ? "shock" : "explaining"),
+    narration: motionOpts?.narration || "",
+    enableEyeBlinking: motionOpts?.enableEyeBlinking,
+    enableLipSync: motionOpts?.enableLipSync
   });
-  if (blinkState2D.blinkAmount > 0.22) {
-    const bAmt = blinkState2D.blinkAmount;
-    ctx.save();
-    for (const [exN, eyN] of [lm.leftEye, lm.rightEye]) {
-      const ex = ox + exN * drawW;
-      const ey = oy + eyN * drawH;
-      const ew = lm.eyeW * drawW;
-      // Progressive upper eyelid drop (half-lid -> full closed lash curve!)
-      const lidH = ew * (0.10 + bAmt * 0.16);
-      const lidCy = ey - ew * 0.12 * (1 - bAmt);
-      ctx.fillStyle = "#d9c2b6";
-      ctx.beginPath();
-      ctx.ellipse(ex, lidCy, ew * 0.54, lidH, 0, 0, Math.PI * 2);
-      ctx.fill();
 
-      ctx.strokeStyle = "#090a0f";
-      ctx.lineWidth = 2.6 + bAmt * 0.7;
-      ctx.lineCap = "round";
-      ctx.beginPath();
-      const curveY = lidCy + lidH * 0.65;
-      ctx.moveTo(ex - ew * 0.52, curveY - ew * 0.04);
-      ctx.quadraticCurveTo(ex, curveY + ew * 0.14 * bAmt, ex + ew * 0.52, curveY - ew * 0.04);
-      ctx.stroke();
-    }
-    ctx.restore();
-  } else {
-    // Gaze-tracked specular iris highlight shift (subtle living eye gaze direction!)
+  if (!facialRender.isBlinking) {
+    // Gaze-tracked specular iris highlight shift (subtle living eye gaze direction ONLY while eyes are open!)
     const ewPx = lm.eyeW * drawW;
     const gx = (kin.gazeShiftX || 0) * ewPx;
     const gy = (kin.gazeShiftY || 0) * ewPx;
-    ctx.save();
-    ctx.globalAlpha = 0.78;
-    ctx.fillStyle = "#fffbeb";
-    for (const [exN, eyN] of [lm.leftEye, lm.rightEye]) {
-      const ex = ox + exN * drawW + gx;
-      const ey = oy + eyN * drawH + gy - ewPx * 0.06;
-      ctx.beginPath();
-      ctx.arc(ex, ey, Math.max(1.4, ewPx * 0.085), 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-
     if (steppedVoice >= 0.45 || poseKey === "pose_climax_domain" || poseKey === "pose_shock_panic") {
       // Dramatic golden-amber anime eye glint shimmer!
-      const glintAlpha = poseKey === "pose_climax_domain" ? 0.72 : 0.45 + steppedVoice * 0.35;
+      const glintAlpha = poseKey === "pose_climax_domain" ? 0.52 : 0.30 + steppedVoice * 0.25;
       ctx.save();
       ctx.globalAlpha = clamp01(glintAlpha);
       for (const [exN, eyN] of [lm.leftEye, lm.rightEye]) {
         const ex = ox + exN * drawW + gx;
         const ey = oy + eyN * drawH + gy;
-        const gr = lm.eyeW * drawW * 0.42;
+        const gr = lm.eyeW * drawW * 0.36;
         const gGrad = ctx.createRadialGradient(ex, ey, 0, ex, ey, gr);
         gGrad.addColorStop(0, "#fef08a");
-        gGrad.addColorStop(0.45, "rgba(245, 158, 11, 0.55)");
+        gGrad.addColorStop(0.45, "rgba(245, 158, 11, 0.45)");
         gGrad.addColorStop(1, "rgba(245, 158, 11, 0)");
         ctx.fillStyle = gGrad;
         ctx.beginPath();

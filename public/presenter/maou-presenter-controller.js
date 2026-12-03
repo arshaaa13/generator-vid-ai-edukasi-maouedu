@@ -986,6 +986,8 @@ export class MaouPresenterController {
           prevCharImg: this.prevPoseImg,
           visemeState: activeViseme,
           expression: state.expression,
+          exactTimeSec: tSec,
+          sceneElapsedSec,
           narration: scene?.plainNarration || scene?.narration || ""
         });
       } else if (hasAnimatedMcVideo) {
@@ -1078,6 +1080,8 @@ export class MaouPresenterController {
         prevCharImg: this.prevPoseImg,
         visemeState: activeViseme,
         expression: state.expression,
+        exactTimeSec: tSec,
+        sceneElapsedSec,
         narration: scene?.plainNarration || scene?.narration || ""
       });
       ctx.restore();
