@@ -473,9 +473,7 @@ function getLocalKeys() {
     elevenlabsVoiceId:
       localStorage.getItem("maou_el_voice") || serverConfig.elevenlabsVoiceId || "nPczCjzI2devNBz1zQrb",
     elevenlabsApiKey: "",
-    aiProvider: localStorage.getItem("maou_ai_provider") || serverConfig.defaultAiProvider || "auto",
-    sumopodApiKey: localStorage.getItem("maou_sumopod_key") || "",
-    sumopodModel: localStorage.getItem("maou_sumopod_model") || "auto",
+    aiProvider: "gemini",
     geminiApiKey: localStorage.getItem("maou_gemini_key") || "",
     geminiTextModel: localStorage.getItem("maou_gemini_text_model") || "auto",
     geminiImageModel: localStorage.getItem("maou_gemini_image_model") || "auto",
@@ -560,106 +558,51 @@ function populateGeminiModelsUI(catalog) {
   }
 }
 
-function populateSumopodModelsUI(sumopodInfo = null) {
-  if (!sumopodInfo) return;
-  const keys = getLocalKeys();
-  const sel = document.getElementById("sumopodModelSelect");
-  const badge = document.getElementById("sumopodStatusBadge");
-  const st = document.getElementById("sumopodModelsSyncStatus");
-  const models = Array.isArray(sumopodInfo.models) ? sumopodInfo.models : [];
-
-  if (badge) {
-    badge.textContent = sumopodInfo.ok
-      ? `🟢 Aktif (${models.length} Model)`
-      : serverConfig.hasSumopodEnvKey || keys.sumopodApiKey
-        ? "⚠️ Periksa Key"
-        : "Belum Diisi";
-    badge.className = sumopodInfo.ok ? "badge badge-gold" : "badge badge-outline";
-  }
-
-  if (sel && models.length) {
-    const prev = keys.sumopodModel || "auto";
-    sel.innerHTML = "";
-    const autoOpt = document.createElement("option");
-    autoOpt.value = "auto";
-    autoOpt.textContent = `⚡ Auto Pilihan Terbaik di Key (${models[0]?.id || "deepseek-v4.1-flash-1017"})`;
-    sel.appendChild(autoOpt);
-    for (const m of models) {
-      const opt = document.createElement("option");
-      opt.value = m.id;
-      const ctxLabel = m.maxInputTokens ? ` • ${(m.maxInputTokens / 1000).toFixed(0)}k ctx` : "";
-      opt.textContent = `💎 ${m.id}${ctxLabel}`;
-      sel.appendChild(opt);
-    }
-    sel.value = Array.from(sel.options).some((o) => o.value === prev) ? prev : "auto";
-  }
-
-  if (st) {
-    if (sumopodInfo.ok) {
-      st.textContent = `✅ Aktif: ${models.map((m) => m.id).join(", ")} (via ai.sumopod.com/v1)`;
-    } else if (serverConfig.hasSumopodEnvKey) {
-      st.textContent = `SUMOPOD_API_KEY aktif di server (.env.local / Env Vars) • ${sumopodInfo.warning || ""}`;
-    } else if (sumopodInfo.warning) {
-      st.textContent = sumopodInfo.warning;
-    }
-  }
-}
-
 function renderScriptTrainerUI(summary = null) {
   if (!summary) return;
   serverConfig.trainedScriptSummary = summary;
   const badge = document.getElementById("scriptTrainBadge");
   const hint = document.getElementById("scriptTrainActiveHint");
-  const sumBadge = document.getElementById("sumopodStatusBadge");
+  const primaryBadge = document.getElementById("geminiPrimaryStatusBadge");
 
-  const parity = Number(summary.estimatedParityPct) || 90;
+  const quality = Number(summary.qualityScorePct) || 90;
   const exCount = Number(summary.goldenExemplarCount) || 0;
   const liveCount = Number(summary.liveLearnedCount) || 0;
-  const teacher = summary.teacherModel || "deepseek-v4.1-flash-1017";
 
   if (badge) {
-    badge.textContent = summary.distilledSessions > 0
-      ? `🎓 Terlatih ~${parity}% (${exCount} Emas + ${liveCount} Live)`
-      : `🎓 Siap Dilatih (${teacher})`;
-    badge.className = summary.distilledSessions > 0 ? "badge badge-gold" : "badge badge-outline";
+    badge.textContent = `📚 Playbook v${summary.version || 2} (${exCount} Emas + ${liveCount} Live • ${quality}%)`;
+    badge.className = "badge badge-gold";
+  }
+
+  if (primaryBadge) {
+    const keys = getLocalKeys();
+    const hasGem = Boolean(serverConfig.hasGeminiEnvKey || keys.geminiApiKey);
+    primaryBadge.textContent = hasGem ? "🟢 Google Gemini Active (IDR 0)" : "⚠️ Isi Gemini Key";
+    primaryBadge.className = hasGem ? "badge badge-gold" : "badge badge-outline";
   }
 
   if (hint) {
-    if (summary.sumopodExhausted) {
-      hint.innerHTML = `<span style="color:#fca5a5;">⚡ <strong>Saldo/Limit Sumopod Habis</strong> — otomatis memakai <strong>AI Gratis Terlatih (~${parity}% gaya ${teacher})</strong>!</span>`;
-      if (sumBadge) {
-        sumBadge.textContent = "⚡ Habis → AI Gratis";
-        sumBadge.className = "badge badge-outline";
-      }
-    } else {
-      const trainedLabel = summary.trainedAt
-        ? `Terakhir dilatih: ${new Date(summary.trainedAt).toLocaleString("id-ID")}`
-        : "Belum ada sesi distilasi live";
-      hint.textContent = `Otak aktif: ${summary.activeBrainLabel} • ${trainedLabel}. Setiap hasil Sumopod juga otomatis dipelajari AI Gratis.`;
-    }
+    const trainedLabel = summary.trainedAt
+      ? `Diperbarui: ${new Date(summary.trainedAt).toLocaleString("id-ID")}`
+      : "Playbook bawaan aktif";
+    hint.textContent = `Otak utama: ${summary.activeBrainLabel || "Google Gemini"} • ${trainedLabel}.`;
   }
 }
 
 async function syncLiveGeminiModels(silent = false) {
   const btn = document.getElementById("syncGeminiModelsBtn");
-  const sumBtn = document.getElementById("syncSumopodModelsBtn");
   const st = document.getElementById("geminiModelsSyncStatus");
   if (btn && !silent) {
     btn.disabled = true;
     btn.textContent = "⏳ Sinkronisasi dari Gemini API...";
   }
-  if (sumBtn && !silent) {
-    sumBtn.disabled = true;
-    sumBtn.textContent = "⏳...";
-  }
   try {
     const keys = getLocalKeys();
     const typedKey = document.getElementById("geminiApiKeyInput")?.value.trim() || keys.geminiApiKey;
-    const typedSumopodKey = document.getElementById("sumopodApiKeyInput")?.value.trim() || keys.sumopodApiKey;
     const resp = await fetch("/api/models", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ geminiApiKey: typedKey, sumopodApiKey: typedSumopodKey })
+      body: JSON.stringify({ geminiApiKey: typedKey })
     });
     const data = await resp.json();
     if (data?.categories) {
@@ -672,19 +615,12 @@ async function syncLiveGeminiModels(silent = false) {
             : data.warning || `Katalog bawaan (${data.total} model) siap dipakai.`;
       }
     }
-    if (data?.sumopod) {
-      populateSumopodModelsUI(data.sumopod);
-    }
   } catch (err) {
     if (st && !silent) st.textContent = `⚠️ Gagal sync live: ${err.message}`;
   } finally {
     if (btn && !silent) {
       btn.disabled = false;
       btn.textContent = "🔄 Sync Live Semua Model dari API Gemini";
-    }
-    if (sumBtn && !silent) {
-      sumBtn.disabled = false;
-      sumBtn.textContent = "🔄 Cek Model";
     }
   }
 }
@@ -1573,10 +1509,7 @@ async function runAutonomousPromptBuild(promptText, autoPlayAfter = true) {
               renderMode: activeMode,
               styleMemoryHints: modeMemoryHints,
               geminiApiKey: keys.geminiApiKey,
-              geminiModel: keys.geminiTextModel,
-              sumopodApiKey: keys.sumopodApiKey,
-              sumopodModel: keys.sumopodModel,
-              aiProvider: keys.aiProvider
+              geminiModel: keys.geminiTextModel
             })
           });
           const data = await resp.json();
@@ -1595,18 +1528,7 @@ async function runAutonomousPromptBuild(promptText, autoPlayAfter = true) {
           sceneVideoClips.clear();
 
           videoTitleDisplay.textContent = currentScript.title;
-          aiEngineBadge.textContent = currentScript.sumopodFallbackNotice
-            ? `⚡ ${currentScript.aiEngine || "AI Gratis Terlatih"}`
-            : currentScript.aiEngine || "Auto-Research";
-          if (currentScript.sumopodFallbackNotice) {
-            aiEngineBadge.title = currentScript.sumopodFallbackNotice;
-            if (serverConfig.trainedScriptSummary) {
-              renderScriptTrainerUI({
-                ...serverConfig.trainedScriptSummary,
-                sumopodExhausted: true
-              });
-            }
-          }
+          aiEngineBadge.textContent = currentScript.aiEngine || "Google Gemini • Auto-Research";
           renderResearchBox(currentScript.research);
           if (currentScript.referenceMetadata) showTikTokAnalysis(currentScript.referenceMetadata);
           renderSceneList();
@@ -1963,9 +1885,6 @@ async function renderScenesWithAnimeMappa(singleIdx = null) {
         scenes: targetScenes,
         geminiApiKey: keys.geminiApiKey,
         geminiModel: keys.geminiTextModel,
-        sumopodApiKey: keys.sumopodApiKey,
-        sumopodModel: keys.sumopodModel,
-        aiProvider: keys.aiProvider,
         styleMemoryHints
       })
     });
@@ -2245,7 +2164,7 @@ async function regenerateSingleSceneClient(targetIdx = activeSceneIndex, defects
         reason,
         renderMode: activeMode,
         geminiApiKey: keys.geminiApiKey,
-        sumopodApiKey: keys.sumopodApiKey
+        geminiModel: keys.geminiTextModel
       })
     });
     const resData = await resp.json();
@@ -2397,10 +2316,7 @@ async function runGeminiVisualCritic(targetIdx = activeSceneIndex) {
             scene,
             topic: currentScript.topic || currentScript.title || "",
             geminiApiKey: keys.geminiApiKey,
-            geminiModel: keys.geminiTextModel,
-            sumopodApiKey: keys.sumopodApiKey,
-            sumopodModel: keys.sumopodModel,
-            aiProvider: keys.aiProvider
+            geminiModel: keys.geminiTextModel
           })
         });
       }
@@ -5183,12 +5099,6 @@ async function initStudio() {
     }
     const elKeyEl = document.getElementById("elevenlabsApiKeyInput");
     if (elKeyEl) elKeyEl.value = keys.elevenlabsApiKey;
-    const aiProvEl = document.getElementById("aiProviderSelect");
-    if (aiProvEl) aiProvEl.value = keys.aiProvider || "auto";
-    const sumModelEl = document.getElementById("sumopodModelSelect");
-    if (sumModelEl) sumModelEl.value = keys.sumopodModel || "auto";
-    const sumKeyEl = document.getElementById("sumopodApiKeyInput");
-    if (sumKeyEl) sumKeyEl.value = keys.sumopodApiKey;
     document.getElementById("geminiApiKeyInput").value = keys.geminiApiKey;
     const pinInp = document.getElementById("appAccessPinInput");
     if (pinInp) pinInp.value = keys.accessPin;
@@ -5201,7 +5111,7 @@ async function initStudio() {
     if (serverConfig.trainedScriptSummary) {
       renderScriptTrainerUI(serverConfig.trainedScriptSummary);
     }
-    if (serverConfig.hasGeminiEnvKey || keys.geminiApiKey || serverConfig.hasSumopodEnvKey || keys.sumopodApiKey) {
+    if (serverConfig.hasGeminiEnvKey || keys.geminiApiKey) {
       syncLiveGeminiModels(true);
     }
 
@@ -5554,26 +5464,21 @@ document.getElementById("syncGeminiModelsBtn")?.addEventListener("click", () => 
   syncLiveGeminiModels(false);
 });
 
-document.getElementById("syncSumopodModelsBtn")?.addEventListener("click", () => {
-  syncLiveGeminiModels(false);
-});
-
 document.getElementById("trainScriptAiBtn")?.addEventListener("click", async () => {
   const btn = document.getElementById("trainScriptAiBtn");
   const statusBox = document.getElementById("scriptTrainStatusBox");
   const focusInput = document.getElementById("scriptTrainFocusInput");
   const keys = getLocalKeys();
-  const typedSumKey = document.getElementById("sumopodApiKeyInput")?.value.trim() || keys.sumopodApiKey;
-  const typedSumModel = document.getElementById("sumopodModelSelect")?.value || keys.sumopodModel;
   const typedGemKey = document.getElementById("geminiApiKeyInput")?.value.trim() || keys.geminiApiKey;
+  const typedGemModel = document.getElementById("geminiTextModelSelect")?.value || keys.geminiTextModel;
 
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "⏳ Mendistilasi DeepSeek V4.1 → AI Gratis...";
+    btn.textContent = "⏳ Menyempurnakan Playbook di Google Gemini...";
   }
   if (statusBox) {
     statusBox.textContent =
-      "Menyerap aturan Naskah Anime, Dialog Sarkas Raja Iblis & Coding Pipeline 2D/3D dari Sumopod, lalu menguji AI Gratis Gemini...";
+      "Menyempurnakan aturan Naskah Anime, Dialog Sarkas Raja Iblis, & contoh emas MaouEdu menggunakan Google Gemini...";
   }
 
   try {
@@ -5581,9 +5486,8 @@ document.getElementById("trainScriptAiBtn")?.addEventListener("click", async () 
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        sumopodApiKey: typedSumKey,
-        sumopodModel: typedSumModel === "auto" ? "" : typedSumModel,
         geminiApiKey: typedGemKey,
+        geminiModel: typedGemModel === "auto" ? "" : typedGemModel,
         extraFocus: focusInput?.value.trim() || ""
       })
     });
@@ -5591,23 +5495,23 @@ document.getElementById("trainScriptAiBtn")?.addEventListener("click", async () 
     if (data?.summary) renderScriptTrainerUI(data.summary);
 
     if (!data?.ok) {
-      if (statusBox) statusBox.textContent = `⚠️ ${data?.error || "Gagal melatih AI Gratis dari Sumopod."}`;
+      if (statusBox) statusBox.textContent = `⚠️ ${data?.error || "Gagal menyempurnakan Playbook pada Google Gemini."}`;
       return;
     }
 
-    const ev = data.studentEvaluation;
+    const ev = data.evaluation;
     const evalMsg = ev?.ok
-      ? ` • Tes AI Gratis (${ev.studentModel}): skor ${ev.score}% ("${String(ev.sampleHook || "").slice(0, 95)}...")`
+      ? ` • Evaluasi Gemini (${ev.model}): skor ${ev.score}% ("${String(ev.sampleHook || "").slice(0, 95)}...")`
       : "";
     if (statusBox) {
-      statusBox.textContent = `✅ Selesai dalam ${(Number(data.teacherElapsedMs || 0) / 1000).toFixed(1)}d! Guru: ${data.teacherModel} → tersimpan ${data.summary?.goldenExemplarCount || 0} contoh emas naskah & ${data.summary?.directorExemplarCount || 0} blueprint animasi${evalMsg}`;
+      statusBox.textContent = `✅ Selesai dalam ${(Number(data.elapsedMs || 0) / 1000).toFixed(1)}d! Model: Google Gemini (${data.model}) → tersimpan ${data.summary?.goldenExemplarCount || 0} contoh emas naskah & ${data.summary?.directorExemplarCount || 0} blueprint animasi${evalMsg}`;
     }
   } catch (err) {
-    if (statusBox) statusBox.textContent = `⚠️ Error pelatihan: ${err.message}`;
+    if (statusBox) statusBox.textContent = `⚠️ Error penyempurnaan Playbook: ${err.message}`;
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "🎓 Latih AI Gratis dari Sumopod Sekarang";
+      btn.textContent = "✨ Sempurnakan Playbook di Gemini";
     }
   }
 });
@@ -5824,9 +5728,6 @@ document.getElementById("saveSettingsBtn").addEventListener("click", () => {
   const voiceMode = document.getElementById("voiceModeSelect")?.value || "free:maou_overlord";
   const voiceId = document.getElementById("elevenlabsVoiceIdInput")?.value.trim() || "nPczCjzI2devNBz1zQrb";
   const elKey = document.getElementById("elevenlabsApiKeyInput")?.value.trim() || "";
-  const aiProv = document.getElementById("aiProviderSelect")?.value || "auto";
-  const sumModel = document.getElementById("sumopodModelSelect")?.value || "auto";
-  const sumKey = document.getElementById("sumopodApiKeyInput")?.value.trim() || "";
   const gemKey = document.getElementById("geminiApiKeyInput").value.trim();
   const gemTextModel = document.getElementById("geminiTextModelSelect")?.value || "auto";
   const gemImageModel = document.getElementById("geminiImageModelSelect")?.value || "auto";
@@ -5852,10 +5753,6 @@ document.getElementById("saveSettingsBtn").addEventListener("click", () => {
   localStorage.setItem("maou_voice_mode", voiceMode);
   localStorage.setItem("maou_el_voice", voiceId);
   localStorage.setItem("maou_el_key", elKey);
-  localStorage.setItem("maou_ai_provider", aiProv);
-  localStorage.setItem("maou_sumopod_model", sumModel);
-  if (sumKey) localStorage.setItem("maou_sumopod_key", sumKey);
-  else localStorage.removeItem("maou_sumopod_key");
   localStorage.setItem("maou_gemini_key", gemKey);
   localStorage.setItem("maou_gemini_text_model", gemTextModel);
   localStorage.setItem("maou_gemini_image_model", gemImageModel);

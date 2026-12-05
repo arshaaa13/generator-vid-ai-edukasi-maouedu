@@ -13,7 +13,7 @@ export async function POST(request) {
       reason: body.reason || "",
       renderMode: body.renderMode || "classic_3d",
       geminiApiKey: body.geminiApiKey || "",
-      sumopodApiKey: body.sumopodApiKey || ""
+      geminiModel: body.geminiModel || ""
     });
     return Response.json(result);
   } catch (error) {

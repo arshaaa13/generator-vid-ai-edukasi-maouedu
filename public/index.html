@@ -579,53 +579,31 @@
           <input type="password" id="elevenlabsApiKeyInput" placeholder="sk_..." />
         </div>
 
-        <div class="brain-section" id="sumopodSettingsBox">
+        <div class="brain-section" id="geminiPrimaryBrainBox">
           <div class="brain-section-header">
-            <strong>💎 Otak AI Utama — Sumopod (DeepSeek V4.1 Flash / Claude) &amp; Fallback Gemini</strong>
-            <span id="sumopodStatusBadge" class="badge badge-outline">Cek Key</span>
+            <strong>✨ Primary AI Reasoning Engine — Google Gemini</strong>
+            <span id="geminiPrimaryStatusBadge" class="badge badge-gold">Gemini Active • IDR 0</span>
+          </div>
+          <div class="field-hint" style="margin-bottom:8px;line-height:1.45;">
+            Seluruh penalaran AI (AI Brain, Riset Otomatis, Naskah, Perencanaan Dunia 3D, Sutradara 2D, dan Vision QC) berjalan eksklusif melalui <strong>Google Gemini</strong> dengan seluruh memori Playbook &amp; contoh emas MaouEdu yang tersimpan.
           </div>
 
-          <label class="field-label" style="margin-top:4px;">🧭 Prioritas Provider Teks, Naskah &amp; Sutradara</label>
-          <select id="aiProviderSelect" style="width:100%;padding:8px 10px;border-radius:8px;background:#0f172a;color:#f8fafc;border:1px solid rgba(255,255,255,0.16);margin-bottom:6px;">
-            <option value="auto">🚀 Otomatis (Prioritaskan Sumopod → Fallback Gemini Gratis)</option>
-            <option value="sumopod">💎 Sumopod API Saja (DeepSeek V4.1 Flash / Claude Opus)</option>
-            <option value="gemini">✨ Google Gemini API Saja (Gratis)</option>
-          </select>
-
-          <label class="field-label">🤖 Model Sumopod Aktif</label>
-          <select id="sumopodModelSelect" style="width:100%;padding:8px 10px;border-radius:8px;background:#0f172a;color:#f8fafc;border:1px solid rgba(255,255,255,0.16);margin-bottom:6px;">
-            <option value="auto">⚡ Auto Pilihan Terbaik di Key (deepseek-v4.1-flash-1017)</option>
-            <option value="deepseek-v4.1-flash-1017">🏆 deepseek-v4.1-flash-1017 (Multimodal + Coding + Hemat)</option>
-            <option value="deepseek-flash">⚡ deepseek-flash</option>
-            <option value="claude-opus-5-5">👑 claude-opus-5-5</option>
-            <option value="deepseek-v4-pro">🧠 deepseek-v4-pro</option>
-          </select>
-
-          <label class="field-label">🔑 Sumopod API Key (Opsional — atau set <code>SUMOPOD_API_KEY</code> di Env)</label>
-          <div style="display:flex;gap:6px;align-items:center;">
-            <input type="password" id="sumopodApiKeyInput" placeholder="sk-..." style="flex:1;" />
-            <button type="button" class="btn btn-secondary btn-sm" id="syncSumopodModelsBtn">🔄 Cek Model</button>
-          </div>
-          <small id="sumopodModelsSyncStatus" class="field-hint">
-            Endpoint OpenAI-compatible <code>https://ai.sumopod.com/v1</code> — otomatis scan model aktif pada API key kamu.
-          </small>
-
-          <div id="scriptTrainerSubBox" style="margin-top:10px;padding:10px;border-radius:10px;background:rgba(15,23,42,0.72);border:1px solid rgba(251,191,36,0.28);">
+          <div id="scriptTrainerSubBox" style="margin-top:8px;padding:10px;border-radius:10px;background:rgba(15,23,42,0.72);border:1px solid rgba(251,191,36,0.28);">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
-              <strong style="font-size:0.82rem;color:#fde68a;">🎓 Distilasi Otak Naskah &amp; Animasi (Sumopod → AI Gratis)</strong>
-              <span id="scriptTrainBadge" class="badge badge-gold">AI Gratis Terlatih</span>
+              <strong style="font-size:0.82rem;color:#fde68a;">📚 MaouEdu Gemini Craft Playbook &amp; Memori Naskah</strong>
+              <span id="scriptTrainBadge" class="badge badge-gold">Playbook Aktif</span>
             </div>
             <div id="scriptTrainActiveHint" class="field-hint" style="margin-bottom:6px;">
-              AI Gratis (Gemini) menyerap gaya Naskah Anime, Dialog Sarkas Raja Iblis &amp; Coding Pipeline Animasi dari DeepSeek V4.1 agar tetap tajam meski saldo Sumopod habis!
+              Google Gemini menggunakan aturan gaya Naskah Anime, Dialog Sarkas Raja Iblis, &amp; Blueprint Pipeline 2D/3D yang sudah tersimpan di MaouEdu.
             </div>
             <input
               type="text"
               id="scriptTrainFocusInput"
-              placeholder="Opsional fokus latihan (cth: sarkasme fisika ekstrem, cutaway 2D cepat, plot twist angka)..."
+              placeholder="Opsional fokus penyempurnaan Playbook (cth: sarkasme fisika ekstrem, cutaway 2D cepat, plot twist angka)..."
               style="margin-bottom:6px;"
             />
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-              <button type="button" class="btn btn-gold btn-sm" id="trainScriptAiBtn">🎓 Latih AI Gratis dari Sumopod Sekarang</button>
+              <button type="button" class="btn btn-gold btn-sm" id="trainScriptAiBtn">✨ Sempurnakan Playbook di Gemini</button>
             </div>
             <div id="scriptTrainStatusBox" class="field-hint" style="margin-top:6px;"></div>
           </div>

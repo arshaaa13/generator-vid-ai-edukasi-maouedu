@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "teacherModel": "deepseek-v4.1-flash-1017",
+  "playbookSource": "maouedu-gemini-playbook",
   "trainedAt": "2026-11-29T12:52:39.357Z",
   "distilledSessions": 2,
   "estimatedParityPct": 84,

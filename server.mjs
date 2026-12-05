@@ -48,10 +48,10 @@ import { getProductionVoiceStatus } from "./lib/voice-ai/production-voice-lock.j
 import { getTtsOrchestratorStats } from "./lib/voice-ai/tts-orchestrator.js";
 import { calibrateFreeVoiceProfile } from "./lib/voice-ai/voice-trainer.js";
 import { fetchLiveGeminiModels, getBuiltinGeminiCatalog } from "./lib/video-ai/gemini-models.js";
-import { collectSumopodKeys, fetchSumopodModels } from "./lib/video-ai/sumopod-client.js";
+import { getGeminiClientStats, PRIMARY_AI_PROVIDER } from "./lib/video-ai/gemini-client.js";
 import {
   getTrainedScriptSummary,
-  trainFreeScriptAiFromSumopod
+  refineGeminiPlaybook
 } from "./lib/video-ai/script-trainer.js";
 import {
   ackWorkerOffline,
@@ -141,7 +141,6 @@ const server = http.createServer(async (req, res) => {
       const recentlyAlive = Boolean(
         workerState.tunnelUrl && Number.isFinite(lastHbMs) && Date.now() - lastHbMs < 150000
       );
-      const hasSumopodEnvKey = collectSumopodKeys().length > 0;
       return sendJson(res, 200, {
         elevenlabsVoiceId: process.env.ELEVENLABS_VOICE_ID || CHARACTER_BIBLE.defaultVoiceId,
         defaultVoiceProvider: "gemini_free",
@@ -152,14 +151,13 @@ const server = http.createServer(async (req, res) => {
           memoryCacheCount: getTtsOrchestratorStats().cacheSize + getGeminiEngineCacheSize()
         }),
         geminiCatalog: getBuiltinGeminiCatalog(),
+        primaryAiProvider: PRIMARY_AI_PROVIDER,
+        geminiClientStats: getGeminiClientStats(),
         hasElevenlabsEnvKey: Boolean(process.env.ELEVENLABS_API_KEY),
         hasGeminiEnvKey: Boolean(process.env.GEMINI_API_KEY),
-        hasSumopodEnvKey,
         hasKaggleEnvAuth: Boolean(kaggleCreds.ok),
         defaultKaggleUsername: kaggleCreds.username || "",
         defaultKaggleSlug: remoteControl.kaggleKernelId || kaggleCreds.kernelId || "",
-        defaultSumopodModel: process.env.SUMOPOD_MODEL || "deepseek-v4.1-flash-1017",
-        defaultAiProvider: process.env.DEFAULT_AI_PROVIDER || "auto",
         trainedScriptSummary: getTrainedScriptSummary(),
         enableVeoHeroShots: isVeoHeroEnabled(),
         gpuWorker: {
@@ -261,11 +259,8 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === "/api/models" && (req.method === "GET" || req.method === "POST")) {
       const body = req.method === "POST" ? await readJsonBody(req) : {};
-      const [geminiRes, sumopodRes] = await Promise.all([
-        fetchLiveGeminiModels(body?.geminiApiKey || ""),
-        fetchSumopodModels(body?.sumopodApiKey || "", { forceRefresh: req.method === "POST" })
-      ]);
-      return sendJson(res, 200, { ...geminiRes, sumopod: sumopodRes });
+      const geminiRes = await fetchLiveGeminiModels(body?.geminiApiKey || "");
+      return sendJson(res, 200, { ...geminiRes, primaryAiProvider: "gemini" });
     }
 
     if (pathname === "/api/analyze-tiktok" && req.method === "POST") {
@@ -287,12 +282,10 @@ const server = http.createServer(async (req, res) => {
         renderMode: body?.renderMode || "classic_3d",
         styleMemoryHints: Array.isArray(body?.styleMemoryHints) ? body.styleMemoryHints : [],
         geminiApiKey: body?.geminiApiKey || "",
-        geminiModel: body?.geminiModel || "",
-        sumopodApiKey: body?.sumopodApiKey || "",
-        sumopodModel: body?.sumopodModel || "",
-        aiProvider: body?.aiProvider || "auto"
+        geminiModel: body?.geminiModel || ""
       });
-      return sendJson(res, 200, result);
+      const httpStatus = result?.ok === false ? (result?.geminiDiagnostics?.httpStatus || 502) : 200;
+      return sendJson(res, httpStatus, result);
     }
 
     if (pathname === "/api/visual-research" && req.method === "POST") {
@@ -307,10 +300,7 @@ const server = http.createServer(async (req, res) => {
         title: body?.title || topic,
         scenes,
         geminiApiKey: body?.geminiApiKey || "",
-        geminiModel: body?.geminiModel || "",
-        sumopodApiKey: body?.sumopodApiKey || "",
-        sumopodModel: body?.sumopodModel || "",
-        aiProvider: body?.aiProvider || "auto"
+        geminiModel: body?.geminiModel || ""
       });
       return sendJson(res, 200, result);
     }
@@ -327,9 +317,6 @@ const server = http.createServer(async (req, res) => {
         scenes,
         geminiApiKey: body?.geminiApiKey || "",
         geminiModel: body?.geminiModel || "",
-        sumopodApiKey: body?.sumopodApiKey || "",
-        sumopodModel: body?.sumopodModel || "",
-        aiProvider: body?.aiProvider || "auto",
         styleMemoryHints: Array.isArray(body?.styleMemoryHints) ? body.styleMemoryHints : []
       });
       return sendJson(res, 200, result);
@@ -395,10 +382,7 @@ const server = http.createServer(async (req, res) => {
         scene: body.scene || {},
         topic: body.topic || "",
         geminiApiKey: body.geminiApiKey || "",
-        geminiModel: body.geminiModel || "",
-        sumopodApiKey: body.sumopodApiKey || "",
-        sumopodModel: body.sumopodModel || "",
-        aiProvider: body.aiProvider || "auto"
+        geminiModel: body.geminiModel || ""
       });
       return sendJson(res, 200, result);
     }
@@ -552,7 +536,7 @@ const server = http.createServer(async (req, res) => {
         reason: body.reason || "",
         renderMode: body.renderMode || "classic_3d",
         geminiApiKey: body.geminiApiKey || "",
-        sumopodApiKey: body.sumopodApiKey || ""
+        geminiModel: body.geminiModel || ""
       });
       return sendJson(res, 200, result);
     }
@@ -657,14 +641,13 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === "/api/script-train") {
       if (req.method === "GET") {
-        return sendJson(res, 200, { ok: true, summary: getTrainedScriptSummary() });
+        return sendJson(res, 200, { ok: true, provider: "gemini", summary: getTrainedScriptSummary() });
       }
       if (req.method === "POST") {
         const body = await readJsonBody(req);
-        const result = await trainFreeScriptAiFromSumopod({
-          sumopodApiKey: body?.sumopodApiKey || "",
-          sumopodModel: body?.sumopodModel || "",
+        const result = await refineGeminiPlaybook({
           geminiApiKey: body?.geminiApiKey || "",
+          geminiModel: body?.geminiModel || "",
           extraFocus: body?.extraFocus || ""
         });
         return sendJson(res, 200, result);

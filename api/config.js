@@ -11,7 +11,7 @@ import {
   loadWorkerRegistry,
   parseKaggleCredentials
 } from "../lib/video-ai/comfyui-lora-adapter.js";
-import { collectSumopodKeys } from "../lib/video-ai/sumopod-client.js";
+import { getGeminiClientStats, PRIMARY_AI_PROVIDER } from "../lib/video-ai/gemini-client.js";
 import { getTrainedScriptSummary } from "../lib/video-ai/script-trainer.js";
 
 export async function GET() {
@@ -25,7 +25,6 @@ export async function GET() {
     const recentlyAlive = Boolean(
       workerState.tunnelUrl && Number.isFinite(lastHbMs) && Date.now() - lastHbMs < 150000
     );
-    const hasSumopodEnvKey = collectSumopodKeys().length > 0;
     return Response.json({
       elevenlabsVoiceId: process.env.ELEVENLABS_VOICE_ID || CHARACTER_BIBLE.defaultVoiceId,
       defaultVoiceProvider: "gemini_free",
@@ -36,14 +35,13 @@ export async function GET() {
         memoryCacheCount: getTtsOrchestratorStats().cacheSize + getGeminiEngineCacheSize()
       }),
       geminiCatalog: getBuiltinGeminiCatalog(),
+      primaryAiProvider: PRIMARY_AI_PROVIDER,
+      geminiClientStats: getGeminiClientStats(),
       hasElevenlabsEnvKey: Boolean(process.env.ELEVENLABS_API_KEY),
       hasGeminiEnvKey: Boolean(process.env.GEMINI_API_KEY),
-      hasSumopodEnvKey,
       hasKaggleEnvAuth: Boolean(kaggleCreds.ok),
       defaultKaggleUsername: kaggleCreds.username || "",
       defaultKaggleSlug: remoteControl.kaggleKernelId || kaggleCreds.kernelId || "",
-      defaultSumopodModel: process.env.SUMOPOD_MODEL || "deepseek-v4.1-flash-1017",
-      defaultAiProvider: process.env.DEFAULT_AI_PROVIDER || (hasSumopodEnvKey ? "auto" : "auto"),
       trainedScriptSummary: getTrainedScriptSummary(),
       enableVeoHeroShots: isVeoHeroEnabled(),
       gpuWorker: {

@@ -14,13 +14,11 @@ export async function POST(request) {
       renderMode: body?.renderMode || "classic_3d",
       styleMemoryHints: Array.isArray(body?.styleMemoryHints) ? body.styleMemoryHints : [],
       geminiApiKey: body?.geminiApiKey || "",
-      geminiModel: body?.geminiModel || "",
-      sumopodApiKey: body?.sumopodApiKey || "",
-      sumopodModel: body?.sumopodModel || "",
-      aiProvider: body?.aiProvider || "auto"
+      geminiModel: body?.geminiModel || ""
     });
 
-    return Response.json(result);
+    const status = result?.ok === false ? (result?.geminiDiagnostics?.httpStatus || 502) : 200;
+    return Response.json(result, { status });
   } catch (error) {
     console.error("research-and-script error:", error);
     return Response.json({ error: error.message || "Gagal meriset dan membuat skrip." }, { status: 500 });

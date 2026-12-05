@@ -33,7 +33,7 @@ export function sanitizeClientTtsLog(rawText = "", extraSecrets = []) {
 
   const known = new Set();
   try {
-    for (const k of ["maou_gemini_key", "maou_el_key", "maou_sumopod_key", "maou_access_pin", "maou_kaggle_key"]) {
+    for (const k of ["maou_gemini_key", "maou_el_key", "maou_access_pin", "maou_kaggle_key"]) {
       const val = String(localStorage.getItem(k) || "").trim();
       if (val) {
         for (const p of val.split(/[\s,;]+/)) {

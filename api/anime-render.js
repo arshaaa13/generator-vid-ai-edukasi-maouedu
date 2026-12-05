@@ -17,9 +17,6 @@ export async function POST(request) {
       scenes,
       geminiApiKey: body?.geminiApiKey || "",
       geminiModel: body?.geminiModel || "",
-      sumopodApiKey: body?.sumopodApiKey || "",
-      sumopodModel: body?.sumopodModel || "",
-      aiProvider: body?.aiProvider || "auto",
       styleMemoryHints: Array.isArray(body?.styleMemoryHints) ? body.styleMemoryHints : []
     });
 

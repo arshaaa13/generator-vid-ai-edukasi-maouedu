@@ -264,8 +264,7 @@ async function runBackendSuites() {
     defects: ["hand_grip_offset", "camera_framing"],
     reason: "Perbaiki posisi tangan memegang gelas pada Scene #2",
     renderMode: "classic_3d",
-    geminiApiKey: "",
-    sumopodApiKey: ""
+    geminiApiKey: ""
   });
   assert.equal(regenRes.ok, true);
   assert.equal(regenRes.regeneratedSceneIndex, 1);
