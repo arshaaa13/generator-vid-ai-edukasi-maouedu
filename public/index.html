@@ -31,7 +31,7 @@
           <span class="badge badge-crimson">ANIME 2D STUDIO MAPPA • 3D EDUKASI KLASIK</span>
         </div>
         <p class="brand-sub">
-          Ciri Khas Terkunci: <strong>MC Raja Iblis (Modern Overlord)</strong> • Suara Gratis Terlatih (~91% Match): <code>Algenib + Broadcast DSP</code> (atau ElevenLabs)
+          Ciri Khas Terkunci: <strong>MC Raja Iblis (Modern Overlord)</strong> • <strong>Production Voice: Custom Trained 91% Voice</strong> (<code>maou_overlord_algenib_dsp_v1</code> • IDR 0)
         </p>
       </div>
     </div>
@@ -41,9 +41,9 @@
         <span class="dot gpu-offline" id="gpuStatusDot"></span>
         <span id="gpuStatusPillLabel">GPU LoRA: Mengecek...</span>
       </div>
-      <div class="voice-pill" id="voiceStatusPill" title="Klik untuk melihat Panel Diagnostik TTS & Riwayat Provider">
+      <div class="voice-pill" id="voiceStatusPill" title="Klik untuk melihat Panel Diagnostik TTS & Status Custom Trained 91% Voice">
         <span class="dot" id="voiceStatusDot"></span>
-        <span id="voiceStatusLabel">Mode Suara Cowok Siap</span>
+        <span id="voiceStatusLabel">Production Voice: Custom Trained 91% Voice</span>
       </div>
       <button class="btn btn-secondary btn-sm tts-diag-top-btn hidden" id="openTtsDiagnosticsBtn" type="button" title="Buka Panel Diagnostik TTS Lengkap">🔍 Detail Error</button>
       <button class="btn btn-secondary" id="openAiBrainBtn" title="AI Brain (Playbook Berversi, Learned Mistakes Anti-Aneh, VT Ingestor & Rollback)">🧠 AI Brain (<span id="aiBrainVersionLabel">v1</span>)</button>
@@ -133,7 +133,7 @@
           <span class="badge badge-outline" id="aiEngineBadge">Menunggu prompt</span>
         </div>
         <div id="researchResultsBox" class="research-box">
-          Ketik prompt di atas lalu klik <strong>✨ Buat Video Otomatis</strong>. AI akan otomatis meriset fakta ilmiahnya, menulis cerita penuh tanpa dipotong, menyutradarai &amp; menggambar animasi <strong>Anime 2D Style Studio MAPPA</strong> (latar lukisan Haikei + karakter cel 2D Live2D + ilustrasi Genga SVG + VFX Sakuga 2D &amp; Impact Frames), merekam suara cowok ElevenLabs, dan langsung memutar videonya.
+          Ketik prompt di atas lalu klik <strong>✨ Buat Video Otomatis</strong>. AI akan otomatis meriset fakta ilmiahnya, menulis cerita penuh tanpa dipotong, menyutradarai &amp; menggambar animasi <strong>Anime 2D Style Studio MAPPA</strong> (latar lukisan Haikei + karakter cel 2D Live2D + ilustrasi Genga SVG + VFX Sakuga 2D &amp; Impact Frames), merekam narasi dengan <strong>Custom Trained 91% Voice</strong> (<code>Algenib + Broadcast DSP</code> • IDR 0), dan langsung memutar videonya.
         </div>
         <div id="visualFoundationBox" class="analysis-box hidden" style="margin-top:8px;"></div>
       </div>
@@ -512,42 +512,53 @@
   <div class="modal-backdrop hidden" id="settingsModal">
     <div class="modal">
       <div class="modal-header">
-        <h3>⚙️ Pengaturan Suara Gratis Terlatih, ElevenLabs &amp; Gemini AI</h3>
+        <h3>⚙️ Pengaturan Production Voice (Custom Trained 91%) &amp; Gemini AI</h3>
         <button class="btn-close" id="closeSettingsBtn">✕</button>
       </div>
       <div class="modal-body" style="max-height:76vh;overflow-y:auto;">
+        <div class="brain-section" id="productionVoiceStatusCard" style="border:1px solid rgba(16,185,129,0.45);background:rgba(6,78,59,0.22);margin-bottom:10px;">
+          <div class="brain-section-header">
+            <strong id="pvTitleHeading">🔒 Production Voice: Custom Trained 91% Voice</strong>
+            <span id="pvLockBadge" class="badge badge-gold">LOCKED • IDR 0 • NO SILENT FALLBACK</span>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;font-size:0.76rem;">
+            <div><span style="color:#94a3b8;">Model Name:</span><br/><code id="pvModelNameVal">maou_overlord_algenib_dsp_v1</code></div>
+            <div><span style="color:#94a3b8;">Voice Profile:</span><br/><code id="pvProfileVal">maou_overlord (Algenib + Broadcast DSP v1.0.0)</code></div>
+            <div style="grid-column:1 / -1;"><span style="color:#94a3b8;">Inference Runtime:</span><br/><code id="pvRuntimeVal">Gemini Free Style-Aware TTS (Algenib) + Node Broadcast PCM DSP</code></div>
+            <div><span style="color:#94a3b8;">Model Status:</span><br/><strong id="pvModelStatusVal" style="color:#6ee7b7;">Locked &amp; Verified (IDR 0 • Ready)</strong></div>
+            <div><span style="color:#94a3b8;">Cache Status:</span><br/><strong id="pvCacheStatusVal" style="color:#fde68a;">Checking cache...</strong></div>
+          </div>
+          <small class="field-hint" style="display:block;margin-top:6px;">
+            Seluruh scene produksi terkunci eksklusif pada model suara gratis terlatih milik MaouEdu (dilaporkan ~91% kemiripan terhadap target vokal; <strong>bukan ElevenLabs API berbayar</strong>). Sistem tidak pernah mengganti suara ke Piper, gTTS, Azure, atau ElevenLabs API secara diam-diam.
+          </small>
+        </div>
+
         <div class="field-group">
-          <label class="field-label">🎙️ Pilih Provider &amp; Karakter Suara MC Raja Iblis</label>
-          <select id="voiceModeSelect" style="width:100%;padding:9px 11px;border-radius:8px;background:#0f172a;color:#f8fafc;border:1px solid rgba(255,255,255,0.16);margin-bottom:6px;">
-            <option value="free:maou_overlord">✨ Suara Gratis Terlatih (~91% Match • Algenib Deep Overlord + DSP)</option>
-            <option value="free:maou_chill">🔥 Suara Gratis Terlatih (~88% Match • Umbriel Santai + DSP)</option>
-            <option value="free:maou_intense">⚔️ Suara Gratis Terlatih (~87% Match • Fenrir Anime Intens + DSP)</option>
-            <option value="free:maou_narrator">📖 Suara Gratis Terlatih (~86% Match • Charon Narrator + DSP)</option>
-            <option value="piper_neural:maou_overlord">🧠 Suara Neural Indonesia Gratis (Bebas Kuota • Piper VITS)</option>
-            <option value="elevenlabs">🎙️ ElevenLabs API (Pakai Key &amp; Kuota ElevenLabs Sendiri)</option>
-            <option value="gtts_baritone:maou_overlord">⚠️ Mode Darurat/Offline Baritone (gTTS • Hanya Jika Dipilih Manual)</option>
+          <label class="field-label">🎙️ Production Voice Lock (Aktif untuk Semua Scene)</label>
+          <select id="voiceModeSelect" disabled style="width:100%;padding:9px 11px;border-radius:8px;background:#0f172a;color:#f8fafc;border:1px solid rgba(16,185,129,0.45);margin-bottom:6px;opacity:0.95;">
+            <option value="free:maou_overlord">🔒 Production Voice: Custom Trained 91% Voice (maou_overlord • Algenib + Broadcast DSP • IDR 0)</option>
           </select>
           <small class="field-hint">
-            Default mengunci <strong>Suara Khas Terlatih (~91% Match ElevenLabs • Algenib + DSP)</strong> untuk seluruh video dengan retry/backoff &amp; rotasi key otomatis. <strong>Mode Darurat gTTS</strong> tidak pernah aktif diam-diam kecuali dipilih manual di atas.
+            Terkunci permanen untuk menjaga identitas narator 100% seragam dari Intro sampai Outro. Jika runtime gagal setelah retry &amp; cek cache, render produksi dihentikan dengan laporan error lengkap.
           </small>
         </div>
 
         <div class="brain-section" id="voiceTrainerBox">
           <div class="brain-section-header">
-            <strong>🎓 Latih &amp; Samakan Suara Gratis (~90% Target ElevenLabs)</strong>
-            <button type="button" class="btn btn-secondary btn-sm" id="resetTrainedVoiceBtn">↺ Reset Default</button>
+            <strong>🧪 Eksperimen Kalibrasi Suara (Checkpoint Terpisah — Tidak Mengubah Production Voice)</strong>
+            <button type="button" class="btn btn-secondary btn-sm" id="resetTrainedVoiceBtn">↺ Bersihkan Eksperimen</button>
           </div>
-          <input type="text" id="voiceTrainDescInput" placeholder="Target gaya suara (cth: berat serak pelan berwibawa kayak Kallixis ElevenLabs)..." />
+          <input type="text" id="voiceTrainDescInput" placeholder="Catatan kalibrasi eksperimental (tidak mengganti model produksi 91% yang disetujui)..." />
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <label class="btn btn-secondary btn-sm" style="cursor:pointer;">
-              🎧 Upload Contoh Suara Target (MP3/WAV Opsional)
+              🎧 Upload Contoh Audio Target Eksperimen (MP3/WAV Opsional)
               <input type="file" id="voiceTrainSampleInput" accept="audio/mpeg,audio/mp3,audio/wav,audio/ogg,audio/webm,audio/mp4" class="hidden" />
             </label>
-            <span id="voiceTrainSampleName" class="field-hint">Opsional: pakai contoh audio ElevenLabs</span>
+            <span id="voiceTrainSampleName" class="field-hint">Opsional: hanya untuk preview eksperimen terpisah</span>
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <button type="button" class="btn btn-gold btn-sm" id="trainVoiceBtn">🎓 Latih &amp; Tes Dengarkan Suara</button>
-            <span id="voiceTrainBadge" class="badge badge-outline">Profil: Algenib (~91%)</span>
+            <button type="button" class="btn btn-gold btn-sm" id="trainVoiceBtn">🧪 Uji Preview Eksperimen</button>
+            <span id="voiceTrainBadge" class="badge badge-outline">Production Locked: maou_overlord (Algenib • 91%)</span>
           </div>
           <audio id="voiceTrainPreviewAudio" controls class="hidden" style="width:100%;height:34px;margin-top:4px;"></audio>
           <div id="voiceTrainStatusBox" class="field-hint"></div>

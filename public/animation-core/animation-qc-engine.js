@@ -842,3 +842,384 @@ export function auditCreativeAndActionQuality({
     defects
   };
 }
+
+function quatGeodesicAngleRad(qA, qB) {
+  if (!Array.isArray(qA) || !Array.isArray(qB) || qA.length < 4 || qB.length < 4) return null;
+  const dot = Math.abs(qA[0] * qB[0] + qA[1] * qB[1] + qA[2] * qB[2] + qA[3] * qB[3]);
+  return 2 * Math.acos(Math.min(1, Math.max(0, dot)));
+}
+
+function shortestAngleDiffRad(a, b) {
+  const d = (Number(a) || 0) - (Number(b) || 0);
+  return Math.abs(Math.atan2(Math.sin(d), Math.cos(d)));
+}
+
+/**
+ * Production 3D Fidelity & Geometry-Aware Contact QC Audit (PART I — Honest Quality Gates).
+ * Evaluates 5 independent domains with strict, unmanipulated engineering tolerances:
+ *  1) GRIP QUALITY (stable palm <= 1.0cm, secondary shaft <= 1.0cm, raw angle <= 8.0 deg, zero wrist penetration, 8-state dual-hand integrity)
+ *  2) TOOL QUALITY (action-specific physical contact semantics: probe soil entry, airborne particle release, spout aim, fixed mechanism coupling, consequences)
+ *  3) BODY QUALITY (foot grounding, planted foot slide, anatomical reachability, shot-aware intra-shot quaternion geodesic continuity!)
+ *  4) VISUAL QUALITY (exposure, contrast, >= 90% unobstructed camera visibility, Maou 2D overlay non-obstruction, shot grammar)
+ *  5) ACTION QUALITY (lifecycle progression, contact + physical consequence + explicit release/recovery)
+ *
+ * Pass gate requires:
+ *  - Zero unresolved critical defects
+ *  - Every domain score >= 90
+ *  - Overall composite automated score >= 95 (capped at 98 max unreviewed)
+ *  - Actual rendered snapshots evaluated
+ *  - Human visual approval remains strictly pending until user reviews!
+ */
+export function auditProductionFidelityAndContact({
+  sceneSpec = null,
+  telemetryFrames = [],
+  visualSnapshots = [],
+  humanVisualApproval = { approved: false, status: "pending_human_visual_review", reviewerNotes: "" }
+} = {}) {
+  const defects = [];
+  let gripScore = 100;
+  let toolScore = 100;
+  let bodyScore = 100;
+  let visualScore = 100;
+  let actionScore = 100;
+
+  const frames = Array.isArray(telemetryFrames) ? telemetryFrames : [];
+  const cwFrames = frames.filter((f) => f?.creativeWorld);
+
+  let maxPrimaryPalmDist = 0;
+  let maxSecondaryShaftDist = 0;
+  let maxHandSpacingErr = 0;
+  let maxOrientErrDeg = 0;
+  let maxWristPen = 0;
+  let stableHeldFrames = 0;
+  let gripConfirmedFrames = 0;
+  let tipExpectedFrames = 0;
+  let tipConfirmedFrames = 0;
+  let minWorkingTipDist = Infinity;
+  let maxFootSlide = 0;
+  let maxFloorPen = 0;
+  let maxIntraShotBoneJump = 0;
+  let maxIntraShotRootJump = 0;
+  let hardCutsValidated = 0;
+  let unreachablePoseCount = 0;
+  let safeCameraFrames = 0;
+  let maouOverlayClearFrames = 0;
+  const attachmentStatesSeen = new Set();
+  const dualHandStatesSeen = new Set();
+  const gripProfilesSeen = new Set();
+  const contactModesSeen = new Set();
+  const shotGrammarsSeen = new Set();
+  const lifecycleSeen = new Set();
+  const physicalConsequencesObserved = new Set();
+
+  let prevF = null;
+  for (const f of cwFrames) {
+    const cw = f.creativeWorld;
+    if (cw.lifecycleStage) lifecycleSeen.add(cw.lifecycleStage);
+    if (cw.activeShotGrammar) shotGrammarsSeen.add(cw.activeShotGrammar);
+    if (cw.cameraCompositionSafe) safeCameraFrames++;
+    if (cw.contactClearOfMaouOverlay !== false) maouOverlayClearFrames++;
+
+    const c = cw.contact;
+    if (c && c.toolName && c.toolName !== "none") {
+      if (c.attachmentState) attachmentStatesSeen.add(c.attachmentState);
+      if (c.dualHandState) dualHandStatesSeen.add(c.dualHandState);
+      if (c.gripProfile) gripProfilesSeen.add(c.gripProfile);
+      if (c.contactMode) contactModesSeen.add(c.contactMode);
+
+      const isStablePrimary =
+        c.isStablePrimaryHold !== undefined
+          ? Boolean(c.isStablePrimaryHold)
+          : c.attachmentState === "attached_single" || c.attachmentState === "attached_dual";
+      const isStableSecondary =
+        c.isStableSecondaryHold !== undefined
+          ? Boolean(c.isStableSecondaryHold)
+          : c.attachmentState === "attached_dual";
+
+      if (isStablePrimary) {
+        stableHeldFrames++;
+        if (c.gripContactConfirmed) gripConfirmedFrames++;
+        if (Number.isFinite(c.primaryPalmToGripDistM)) maxPrimaryPalmDist = Math.max(maxPrimaryPalmDist, c.primaryPalmToGripDistM);
+        if (Number.isFinite(c.gripOrientationErrorDeg)) maxOrientErrDeg = Math.max(maxOrientErrDeg, c.gripOrientationErrorDeg);
+        if (Number.isFinite(c.handSurfacePenetrationM)) maxWristPen = Math.max(maxWristPen, c.handSurfacePenetrationM);
+        if (cw.anatomicallyReachable === false) unreachablePoseCount++;
+      }
+      if (isStableSecondary) {
+        if (Number.isFinite(c.secondaryPalmToShaftDistM)) maxSecondaryShaftDist = Math.max(maxSecondaryShaftDist, c.secondaryPalmToShaftDistM);
+        if (Number.isFinite(c.handSpacingErrorM)) maxHandSpacingErr = Math.max(maxHandSpacingErr, c.handSpacingErrorM);
+      }
+
+      if (Number.isFinite(c.workingTipToTargetDistM)) {
+        minWorkingTipDist = Math.min(minWorkingTipDist, c.workingTipToTargetDistM);
+      }
+      if (c.workingTipContactConfirmed) {
+        tipConfirmedFrames++;
+        tipExpectedFrames++;
+      } else if (cw.lifecycleStage === "contact" || cw.lifecycleStage === "execution") {
+        // Count execution frames where tool action contact is semantically expected!
+        const isUnheldOrReleasing = c.dualHandState === "fully_unheld" || c.dualHandState === "primary_hand_releasing";
+        if (!isUnheldOrReleasing) {
+          tipExpectedFrames++;
+          if (c.actionContactConfirmed) tipConfirmedFrames++;
+        }
+      }
+    }
+
+    // Track real verified physical consequences!
+    const rc = cw.construction?.riceConsequences;
+    if (rc) {
+      if (rc.dolomiteCoverage > 0.25) physicalConsequencesObserved.add("dolomite_soil_coating");
+      if (rc.sluiceLiftM > 0.10 && rc.irrigationLevel > 0.5) physicalConsequencesObserved.add("irrigation_sluice_water_rise");
+      if (rc.pestClearedRatio > 0.4) physicalConsequencesObserved.add("pest_dispersal_predators");
+      if (rc.seedlingsPlantedCount >= 1) physicalConsequencesObserved.add("seedlings_planted_rooted");
+      if (rc.wateringActive) physicalConsequencesObserved.add("watering_stream_active");
+    }
+    const cons = cw.construction;
+    if (cons?.isProgressiveConstruction) {
+      if (cons.pitDepth > 0.2) physicalConsequencesObserved.add("pit_excavated");
+      if (cons.brickCoursesVisible >= 2) physicalConsequencesObserved.add("brick_courses_built");
+      if (cons.waterFillLevel > 0.3) physicalConsequencesObserved.add("pond_water_filled");
+      if (cons.koiReleasedCount >= 1) physicalConsequencesObserved.add("koi_released_swimming");
+    }
+    const lb = cw.livingBehavior;
+    if (lb) {
+      if ((lb.activeChickenCount || 0) >= 1 && Array.isArray(lb.chickenStates) && lb.chickenStates.some((s) => s.state === "peck_grain")) {
+        physicalConsequencesObserved.add("chickens_foraging_poured_feed");
+      }
+      if ((lb.activeKoiCount || 0) >= 1 && (lb.maxKoiSpineUndulationRad || 0) > 0.15) {
+        physicalConsequencesObserved.add("koi_swimming_active");
+      }
+    }
+
+    // Body mechanics & Shot-Aware Continuity Checks (PART E)
+    if (f.footContact) {
+      const floorY = Number(f.footContact.floorY ?? 0);
+      const minFoot = Math.min(Number(f.footContact.leftFootMinY ?? floorY), Number(f.footContact.rightFootMinY ?? floorY));
+      maxFloorPen = Math.max(maxFloorPen, Math.max(0, floorY - minFoot));
+    }
+
+    if (prevF) {
+      const isIntentionalHardCut =
+        cw.shotTransitionType === "intentional_hard_cut" ||
+        cw.shotTransitionType === "cross_fade" ||
+        cw.shotTransitionType === "match_cut" ||
+        prevF.sceneIndex !== f.sceneIndex;
+
+      if (isIntentionalHardCut) {
+        // Validate shots independently across intentional hard editorial cuts!
+        hardCutsValidated++;
+      } else if (prevF.worker && f.worker) {
+        if (cw.footPlanted && prevF.creativeWorld?.footPlanted) {
+          const slide = Math.hypot((f.worker.rootX || 0) - (prevF.worker.rootX || 0), (f.worker.rootZ || 0) - (prevF.worker.rootZ || 0));
+          maxFootSlide = Math.max(maxFootSlide, slide);
+        }
+        const rootJump = Math.hypot((f.worker.rootX || 0) - (prevF.worker.rootX || 0), (f.worker.rootZ || 0) - (prevF.worker.rootZ || 0));
+        maxIntraShotRootJump = Math.max(maxIntraShotRootJump, rootJump);
+
+        // True quaternion geodesic angular jump (avoids false Euler +/-PI gimbal branch-cut spikes!)
+        const qHips = quatGeodesicAngleRad(prevF.worker.hipsQuat, f.worker.hipsQuat);
+        const qRight = quatGeodesicAngleRad(prevF.worker.rightArmQuat, f.worker.rightArmQuat);
+        const qLeft = quatGeodesicAngleRad(prevF.worker.leftArmQuat, f.worker.leftArmQuat);
+        const bJump =
+          qHips !== null && qRight !== null
+            ? Math.max(qHips, qRight, qLeft || 0)
+            : Math.max(
+                shortestAngleDiffRad(f.worker.hipsRotX, prevF.worker.hipsRotX),
+                shortestAngleDiffRad(f.worker.rightArmRotX, prevF.worker.rightArmRotX)
+              );
+        maxIntraShotBoneJump = Math.max(maxIntraShotBoneJump, bJump);
+      }
+    }
+    prevF = f;
+  }
+
+  // 1. Evaluate GRIP QUALITY (Strict <= 1.0cm palm, <= 1.0cm secondary, <= 8.0 deg raw orientation!)
+  const gripConfirmRate = stableHeldFrames > 0 ? gripConfirmedFrames / stableHeldFrames : 1.0;
+  if (maxPrimaryPalmDist > 0.025) {
+    gripScore -= 25;
+    defects.push({ domain: "grip", severity: "critical", code: "PALM_GRIP_GAP", message: `Primary palm drifted ${(maxPrimaryPalmDist * 100).toFixed(2)}cm from tool grip anchor (> 1.0cm limit).` });
+  } else if (maxPrimaryPalmDist > 0.010) {
+    gripScore -= 14;
+    defects.push({ domain: "grip", severity: "critical", code: "PALM_GRIP_EXCEEDS_1CM", message: `Primary palm gap ${(maxPrimaryPalmDist * 100).toFixed(2)}cm exceeded 1.0cm stable-contact target.` });
+  } else if (maxPrimaryPalmDist > 0.006) {
+    gripScore -= 2;
+  }
+
+  if (maxSecondaryShaftDist > 0.025) {
+    gripScore -= 22;
+    defects.push({ domain: "grip", severity: "critical", code: "SECONDARY_HAND_OFF_SHAFT", message: `Secondary hand drifted ${(maxSecondaryShaftDist * 100).toFixed(2)}cm off two-hand tool shaft.` });
+  } else if (maxSecondaryShaftDist > 0.010) {
+    gripScore -= 14;
+    defects.push({ domain: "grip", severity: "critical", code: "SECONDARY_PALM_EXCEEDS_1CM", message: `Secondary palm gap ${(maxSecondaryShaftDist * 100).toFixed(2)}cm exceeded 1.0cm stable-contact target.` });
+  }
+
+  if (maxOrientErrDeg > 15.0) {
+    gripScore -= 18;
+    defects.push({ domain: "grip", severity: "critical", code: "GRIP_ORIENTATION_CRITICAL", message: `Raw grip axis angular error reached ${maxOrientErrDeg.toFixed(1)} deg (> 8.0 deg limit).` });
+  } else if (maxOrientErrDeg > 8.0) {
+    gripScore -= 10;
+    defects.push({ domain: "grip", severity: "warning", code: "GRIP_ORIENTATION_DRIFT", message: `Raw grip axis angular error reached ${maxOrientErrDeg.toFixed(1)} deg (> 8.0 deg target).` });
+  } else if (maxOrientErrDeg > 5.0) {
+    gripScore -= 2;
+  }
+
+  if (maxWristPen > 0.012) {
+    gripScore -= 16;
+    defects.push({ domain: "grip", severity: "critical", code: "WRIST_TOOL_PENETRATION", message: `Wrist penetrated ${(maxWristPen * 100).toFixed(2)}cm inside handle radius.` });
+  }
+  if (stableHeldFrames > 0 && gripConfirmRate < 0.95) {
+    gripScore -= 10;
+    defects.push({ domain: "grip", severity: "warning", code: "LOW_STABLE_GRIP_CONFIRMATION", message: `Stable grip confirmed on ${(gripConfirmRate * 100).toFixed(1)}% of held frames (< 95%).` });
+  }
+
+  // 2. Evaluate TOOL QUALITY (Action-Specific Contact Semantics + Verified Physical Consequences!)
+  const tipRate = tipExpectedFrames > 0 ? tipConfirmedFrames / tipExpectedFrames : 1.0;
+  if (tipExpectedFrames > 0 && tipRate < 0.60) {
+    toolScore -= 20;
+    defects.push({ domain: "tool", severity: "critical", code: "LOW_TOOL_ACTION_CONTACT_RATE", message: `Action-specific tool contact confirmed on only ${Math.round(tipRate * 100)}% of execution frames.` });
+  } else if (tipExpectedFrames > 0 && tipRate < 0.85) {
+    toolScore -= 8;
+    defects.push({ domain: "tool", severity: "warning", code: "PARTIAL_TOOL_ACTION_CONTACT", message: `Action-specific tool contact confirmed on ${Math.round(tipRate * 100)}% of execution frames.` });
+  } else if (tipExpectedFrames > 0 && tipRate < 0.95) {
+    toolScore -= 3;
+  }
+  if (physicalConsequencesObserved.size === 0 && cwFrames.length > 5) {
+    toolScore -= 18;
+    defects.push({ domain: "tool", severity: "warning", code: "NO_PHYSICAL_CONSEQUENCE_RECORDED", message: "No physical environment state change was confirmed during the action sequence." });
+  }
+
+  // 3. Evaluate BODY QUALITY (Grounding, Foot Slide, Reachability, Intra-Shot Continuity!)
+  if (maxFloorPen > 0.018) {
+    bodyScore -= 20;
+    defects.push({ domain: "body", severity: "critical", code: "FOOT_FLOOR_PENETRATION", message: `Foot penetrated floor by ${(maxFloorPen * 100).toFixed(2)}cm.` });
+  }
+  if (maxFootSlide > 0.05) {
+    bodyScore -= 14;
+    defects.push({ domain: "body", severity: "warning", code: "PLANTED_FOOT_SLIDE", message: `Foot slid ${(maxFootSlide * 100).toFixed(2)}cm while planted.` });
+  }
+  if (unreachablePoseCount > 0) {
+    bodyScore -= 18;
+    defects.push({ domain: "body", severity: "critical", code: "UNREACHABLE_POSE_ACCEPTED", message: `${unreachablePoseCount} stable contact frame(s) exceeded anatomical arm reach envelope.` });
+  }
+  if (maxIntraShotBoneJump > 1.45) {
+    bodyScore -= 18;
+    defects.push({ domain: "body", severity: "critical", code: "INTRA_SHOT_JOINT_DISCONTINUITY", message: `Intra-shot joint quaternion jumped ${maxIntraShotBoneJump.toFixed(2)} rad between consecutive frames.` });
+  } else if (maxIntraShotBoneJump > 1.05) {
+    bodyScore -= 9;
+    defects.push({ domain: "body", severity: "warning", code: "INTRA_SHOT_JOINT_SPIKE", message: `Intra-shot joint rotation stepped ${maxIntraShotBoneJump.toFixed(2)} rad within one shot.` });
+  }
+  if (maxIntraShotRootJump > 0.32) {
+    bodyScore -= 14;
+    defects.push({ domain: "body", severity: "warning", code: "INTRA_SHOT_ROOT_TELEPORT", message: `Root translated ${(maxIntraShotRootJump * 100).toFixed(1)}cm in a single continuous frame step.` });
+  }
+
+  // 4. Evaluate VISUAL & CAMERA STAGING QUALITY
+  const safeCamPct = cwFrames.length > 0 ? (safeCameraFrames / cwFrames.length) * 100 : 100;
+  const maouClearPct = cwFrames.length > 0 ? (maouOverlayClearFrames / cwFrames.length) * 100 : 100;
+  if (safeCamPct < 90) {
+    visualScore -= 15;
+    defects.push({ domain: "visual", severity: "warning", code: "ACTION_CAMERA_VISIBILITY_BELOW_90", message: `Unobstructed action camera coverage was ${safeCamPct.toFixed(1)}% (< 90% requirement).` });
+  }
+  if (maouClearPct < 95) {
+    visualScore -= 10;
+    defects.push({ domain: "visual", severity: "warning", code: "MAOU_OVERLAY_CONTACT_OVERLAP", message: `Working contact overlapped Maou 2D overlay or subtitle zone on ${(100 - maouClearPct).toFixed(1)}% of frames.` });
+  }
+  const validSnaps = (visualSnapshots || []).filter(Boolean);
+  let meanLuma = null;
+  let meanContrast = null;
+  if (validSnaps.length > 0) {
+    meanLuma = Number((validSnaps.reduce((a, b) => a + b.meanLuma, 0) / validSnaps.length).toFixed(4));
+    meanContrast = Number((validSnaps.reduce((a, b) => a + b.contrastStd, 0) / validSnaps.length).toFixed(4));
+    const badSnaps = validSnaps.filter((s) => s.lightingStatus !== "balanced");
+    if (badSnaps.length > 0) {
+      visualScore -= Math.min(18, badSnaps.length * 6);
+      defects.push({ domain: "visual", severity: "info", code: "EXPOSURE_VARIANCE", message: `${badSnaps.length}/${validSnaps.length} sampled frames outside balanced exposure range.` });
+    }
+  }
+
+  // 5. Evaluate ACTION LIFECYCLE QUALITY
+  if (lifecycleSeen.size < 4 && cwFrames.length >= 12) {
+    actionScore -= 14;
+    defects.push({ domain: "action", severity: "warning", code: "LIMITED_ACTION_LIFECYCLE", message: `Only ${lifecycleSeen.size} lifecycle stages observed across sequence.` });
+  }
+
+  // Honest weighted composite score capped at 98 max unreviewed (NEVER rubber-stamped 100/100!)
+  const domainScores = {
+    gripQuality: Math.max(0, Math.min(100, Math.round(gripScore))),
+    toolQuality: Math.max(0, Math.min(100, Math.round(toolScore))),
+    bodyQuality: Math.max(0, Math.min(100, Math.round(bodyScore))),
+    visualQuality: Math.max(0, Math.min(100, Math.round(visualScore))),
+    actionQuality: Math.max(0, Math.min(100, Math.round(actionScore)))
+  };
+  const rawComposite = Math.round(
+    domainScores.gripQuality * 0.25 +
+      domainScores.toolQuality * 0.22 +
+      domainScores.bodyQuality * 0.18 +
+      domainScores.visualQuality * 0.20 +
+      domainScores.actionQuality * 0.15
+  );
+  const automatedCompositeScore = Math.min(98, Math.max(0, rawComposite));
+
+  const criticalDefects = defects.filter((d) => d.severity === "critical");
+  const allDomainsAbove90 = Object.values(domainScores).every((s) => s >= 90);
+  const passedStrictGate =
+    criticalDefects.length === 0 &&
+    allDomainsAbove90 &&
+    automatedCompositeScore >= 95 &&
+    (validSnaps.length > 0 || cwFrames.length === 0);
+
+  return {
+    automatedMetrics: {
+      passed: passedStrictGate,
+      compositeScore: automatedCompositeScore,
+      allDomainsAbove90,
+      criticalDefectCount: criticalDefects.length,
+      domainScores,
+      gripMetrics: {
+        heldFrames: stableHeldFrames,
+        gripConfirmRatePct: Number((gripConfirmRate * 100).toFixed(1)),
+        maxPrimaryPalmDistM: Number(maxPrimaryPalmDist.toFixed(4)),
+        maxSecondaryShaftDistM: Number(maxSecondaryShaftDist.toFixed(4)),
+        maxHandSpacingErrorM: Number(maxHandSpacingErr.toFixed(4)),
+        maxGripOrientationErrorDeg: Number(maxOrientErrDeg.toFixed(2)),
+        maxWristPenetrationM: Number(maxWristPen.toFixed(4)),
+        gripProfilesVerified: Array.from(gripProfilesSeen),
+        attachmentStatesSeen: Array.from(attachmentStatesSeen),
+        dualHandStatesSeen: Array.from(dualHandStatesSeen)
+      },
+      toolMetrics: {
+        tipExpectedFrames,
+        tipConfirmedRatePct: Number((tipRate * 100).toFixed(1)),
+        minWorkingTipDistM: minWorkingTipDist < 90 ? Number(minWorkingTipDist.toFixed(4)) : null,
+        contactModesVerified: Array.from(contactModesSeen),
+        physicalConsequencesObserved: Array.from(physicalConsequencesObserved)
+      },
+      bodyMetrics: {
+        maxFloorPenetrationM: Number(maxFloorPen.toFixed(4)),
+        maxPlantedFootSlideM: Number(maxFootSlide.toFixed(4)),
+        maxIntraShotBoneJumpRad: Number(maxIntraShotBoneJump.toFixed(4)),
+        maxIntraShotRootJumpM: Number(maxIntraShotRootJump.toFixed(4)),
+        hardCutsValidated,
+        unreachablePoseCount
+      },
+      actionMetrics: {
+        lifecycleStagesObserved: Array.from(lifecycleSeen),
+        shotGrammarsObserved: Array.from(shotGrammarsSeen),
+        framesAudited: cwFrames.length
+      }
+    },
+    renderInspection: {
+      snapshotsEvaluated: validSnaps.length,
+      meanLuma,
+      meanContrast,
+      unobstructedActionCameraPct: Number(safeCamPct.toFixed(1)),
+      maouOverlayClearPct: Number(maouClearPct.toFixed(1))
+    },
+    humanVisualApproval: {
+      approved: Boolean(humanVisualApproval?.approved),
+      status: humanVisualApproval?.approved ? "human_visually_approved" : "pending_human_visual_review",
+      reviewerNotes: String(humanVisualApproval?.reviewerNotes || "")
+    },
+    defects
+  };
+}

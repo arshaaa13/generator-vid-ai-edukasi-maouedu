@@ -3,62 +3,9 @@
 // material palettes, animal/environment activity recipes, and compositional generalization grammar
 // so MaouEdu can design coherent 3D worlds for BOTH benchmark domains AND unseen novel requests!
 
-export const ART_DIRECTION_PROFILES = Object.freeze({
-  premium_stylized_3d: Object.freeze({
-    id: "premium_stylized_3d",
-    label: "Premium Stylized 3D (Educational Film)",
-    skyTop: 0x7dd3fc,
-    skyHorizon: 0xe0f2fe,
-    fogColor: 0xdbeafe,
-    fogDensity: 0.011,
-    sunColor: 0xfff8e7,
-    sunIntensity: 1.75,
-    hemiSky: 0xbae6fd,
-    hemiGround: 0x78624b,
-    hemiIntensity: 1.05,
-    rimColor: 0xf59e0b,
-    rimIntensity: 0.82,
-    exposure: 1.15,
-    materialRoughnessBias: 0.04,
-    bevelEmphasis: 1.0
-  }),
-  semi_realistic_3d: Object.freeze({
-    id: "semi_realistic_3d",
-    label: "Semi-Realistic 3D Diorama",
-    skyTop: 0x60a5fa,
-    skyHorizon: 0xfef3c7,
-    fogColor: 0xe2e8f0,
-    fogDensity: 0.014,
-    sunColor: 0xfffbeb,
-    sunIntensity: 1.85,
-    hemiSky: 0xdbeafe,
-    hemiGround: 0x574c41,
-    hemiIntensity: 0.92,
-    rimColor: 0xfbbf24,
-    rimIntensity: 0.65,
-    exposure: 1.12,
-    materialRoughnessBias: 0.10,
-    bevelEmphasis: 0.85
-  }),
-  realistic_educational_diorama: Object.freeze({
-    id: "realistic_educational_diorama",
-    label: "Realistic Educational Cutaway Diorama",
-    skyTop: 0x38bdf8,
-    skyHorizon: 0xf1f5f9,
-    fogColor: 0xcbd5e1,
-    fogDensity: 0.009,
-    sunColor: 0xffffff,
-    sunIntensity: 1.70,
-    hemiSky: 0xf8fafc,
-    hemiGround: 0x64523f,
-    hemiIntensity: 1.0,
-    rimColor: 0x93c5fd,
-    rimIntensity: 0.55,
-    exposure: 1.14,
-    materialRoughnessBias: 0.14,
-    bevelEmphasis: 0.78
-  })
-});
+import { PREMIUM_ART_DIRECTION_PROFILES } from "./art-direction-system.js";
+
+export const ART_DIRECTION_PROFILES = PREMIUM_ART_DIRECTION_PROFILES;
 
 // Reusable Spatial Construction Constraints enforced by scene-specification-engine.js
 export const SPATIAL_CONSTRUCTION_RULES = Object.freeze([
@@ -73,6 +20,38 @@ export const SPATIAL_CONSTRUCTION_RULES = Object.freeze([
 
 // Rich reusable domain blueprints (3 primary benchmarks + 6 diverse general domains!)
 export const CREATIVE_ENVIRONMENT_BLUEPRINTS = Object.freeze({
+  rice_field: {
+    category: "rice_field",
+    label: "Sawah Padi Edukatif, Irigasi & Pengendalian Hama",
+    artDirection: "premium_stylized_3d",
+    terrain: { type: "terraced_rice_paddy", size: [6.4, 0.78, 5.4], soilDepth: 0.68, grassColor: "#527d32", soilColor: "#5c3821" },
+    lightingMood: "morning_farm",
+    supportsConstructionSequence: true,
+    mainStructures: [
+      { id: "paddy_terrace_left", assetType: "botanical_rice_paddy_terrace", pos: [-1.68, 0.0, -0.15], size: [2.25, 0.95, 4.6], role: "crop_cultivation" },
+      { id: "irrigation_sluice", assetType: "irrigation_sluice_gate", pos: [0.98, 0.0, -0.58], size: [0.96, 0.92, 0.42], role: "water_management" },
+      { id: "soil_test_zone", assetType: "prepared_soil_amendment_bed", pos: [-0.78, 0.0, 0.52], size: [0.95, 0.12, 0.95], role: "soil_testing" }
+    ],
+    supportingStructures: [
+      { id: "saung_shelter", assetType: "saung_sawah_shelter", pos: [-1.95, 0.0, -2.25], size: [1.55, 1.78, 1.25], role: "rural_shelter" },
+      { id: "curved_palms", assetType: "curved_coconut_palm_grove", pos: [0.0, 0.0, -2.5], size: [3.2, 2.8, 1.2], role: "tropical_backdrop" }
+    ],
+    livingEntities: [
+      { id: "minapadi_fish_1", species: "koi_fish", variant: "kohaku_red_white", pos: [0.98, -0.18, 0.85], bounds: { minX: 0.72, maxX: 1.24, minY: -0.25, maxY: -0.13, minZ: -1.8, maxZ: 1.7 } },
+      { id: "minapadi_fish_2", species: "koi_fish", variant: "yamabuki_gold", pos: [0.98, -0.18, 0.12], bounds: { minX: 0.72, maxX: 1.24, minY: -0.25, maxY: -0.13, minZ: -1.8, maxZ: 1.7 } },
+      { id: "minapadi_fish_3", species: "koi_fish", variant: "river_trout", pos: [0.98, -0.18, -0.60], bounds: { minX: 0.72, maxX: 1.24, minY: -0.25, maxY: -0.13, minZ: -1.8, maxZ: 1.7 } }
+    ],
+    environmentalActivities: ["wind_foliage_sway", "water_ripple_propagation", "koi_school_swimming", "irrigation_flow"],
+    characterPlacement: { spawnPos: [0.05, 0.0, 1.15], workPos: [-0.08, 0.0, 0.55], facingYaw: -Math.PI * 0.42 },
+    cameraPlan: [
+      { shot: "wide_establishing", movement: "pan_reveal", focus: "paddy_terrace_left", purpose: "Establish terraced rice field & irrigation canal" },
+      { shot: "side_interaction", movement: "dolly_in", focus: "soil_test_zone", purpose: "Show hand gripping soil pH meter contacting wet soil" },
+      { shot: "hand_tool_closeup", movement: "controlled_zoom", focus: "irrigation_sluice", purpose: "Show hand lifting sluice handle & rising water flow" },
+      { shot: "medium_action", movement: "tracking_follow", focus: "paddy_terrace_left", purpose: "Show natural pest control, seedling planting & watering" },
+      { shot: "orbit_inspect", movement: "orbit_showcase", focus: "paddy_terrace_left", purpose: "Final cinematic reveal of thriving golden rice terraces" }
+    ]
+  },
+
   koi_pond: {
     category: "koi_pond",
     label: "Kolam Ikan Koi & Filtrasi Biologis",

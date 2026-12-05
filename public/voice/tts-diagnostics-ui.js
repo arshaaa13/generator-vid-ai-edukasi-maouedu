@@ -3,12 +3,12 @@
 // Retry/Fallback details, Request ID, Copy Log button, and client-side secret sanitization.
 
 const PROVIDER_LABELS = Object.freeze({
-  gemini_free: "Gemini TTS",
-  elevenlabs: "ElevenLabs",
-  azure_neural: "Azure Neural TTS",
-  piper_neural: "Piper Neural VITS",
-  piper_neural_backup: "Piper Neural VITS",
-  gtts_baritone: "gTTS Baritone"
+  gemini_free: "Custom Trained 91% Voice (Algenib + DSP)",
+  elevenlabs: "ElevenLabs API (Non-Production)",
+  azure_neural: "Azure Neural TTS (Non-Production)",
+  piper_neural: "Piper Neural VITS (Non-Production)",
+  piper_neural_backup: "Piper Neural VITS (Non-Production)",
+  gtts_baritone: "gTTS Baritone (Non-Production)"
 });
 
 function escapeHtml(str = "") {
@@ -82,11 +82,23 @@ function formatTimeLocal(iso = "") {
 
 export function formatClientCopyLogText(report = {}) {
   if (report.copyableLogText && !report._clientMerged) return report.copyableLogText;
+  const ved = report.voiceErrorDetails || null;
   const lines = [
     `=== MAOUEDU TTS DIAGNOSTIC REPORT ===`,
     `Request ID      : ${report.requestId || "-"}`,
     `Scene           : ${report.sceneIndex != null ? `Scene #${report.sceneIndex + 1}` : "-"}`,
     `Overall Status  : ${report.overallStatus || "-"}`,
+    `Production Voice: ${ved?.productionVoiceDisplayName || "Custom Trained 91% Voice"}`,
+    ...(ved
+      ? [
+          `Trained Model   : ${ved.trainedModel || "-"}`,
+          `Inference Runtime: ${ved.inferenceRuntime || "-"}`,
+          `Voice Profile   : ${ved.voiceProfile || "-"}`,
+          `Error Category  : ${ved.errorCategory || "-"}`,
+          `Retry Attempts  : ${ved.retryAttempts ?? report.totalRetries ?? 0}`,
+          `Audio Gen Status: ${ved.audioGenerationStatus || "-"}`
+        ]
+      : []),
     `Active Provider : ${report.activeProviderLabel || getProviderLabel(report.activeProvider)} (${report.activeModel || "-"} / ${report.activeVoice || "-"})`,
     `Fallback Used   : ${report.fallbackUsed ? "YA" : "TIDAK"}${report.fallbackReason ? ` (${report.fallbackReason})` : ""}`,
     `Cache / Dedupe  : cacheHit=${Boolean(report.cacheHit)} | deduped=${Boolean(report.deduped)}`,
@@ -129,6 +141,7 @@ export function buildMergedTtsReport({
   deduped = false,
   shortSummary = "",
   fullSummary = "",
+  voiceErrorDetails = null,
   startedAtMs = null
 } = {}) {
   const base = serverDiagnostics && typeof serverDiagnostics === "object" ? serverDiagnostics : {};
@@ -215,6 +228,7 @@ export function buildMergedTtsReport({
     completedAt: nowIso,
     shortSummary: computedShort,
     fullSummary: computedFull,
+    voiceErrorDetails: voiceErrorDetails || base.voiceErrorDetails || null,
     attempts: combinedAttempts,
     _clientMerged: true
   };
@@ -338,26 +352,27 @@ export function initMaouTtsDiagnosticsUI() {
             : `<span class="tts-diag-overall ok">✅ BERHASIL</span>`;
 
     if (summaryGridEl) {
+      const ved = active.voiceErrorDetails || null;
       summaryGridEl.innerHTML = `
         <div class="tts-diag-kpi">
           <span class="tts-diag-kpi-lbl">Status Keseluruhan</span>
           <div class="tts-diag-kpi-val">${overallBadge}</div>
         </div>
         <div class="tts-diag-kpi">
-          <span class="tts-diag-kpi-lbl">Provider Aktif</span>
-          <div class="tts-diag-kpi-val"><strong>${escapeHtml(active.activeProviderLabel || "Tidak ada")}</strong><small>${escapeHtml(active.activeModel || "-")}${active.activeVoice ? ` • ${escapeHtml(active.activeVoice)}` : ""}</small></div>
+          <span class="tts-diag-kpi-lbl">Production Voice &amp; Model</span>
+          <div class="tts-diag-kpi-val"><strong>${escapeHtml(ved?.productionVoiceDisplayName || "Custom Trained 91% Voice")}</strong><small>${escapeHtml(ved?.trainedModel || active.activeModel || "maou_overlord_algenib_dsp_v1")} • ${escapeHtml(ved?.voiceProfile || active.activeVoice || "maou_overlord (Algenib)")}</small></div>
         </div>
         <div class="tts-diag-kpi">
-          <span class="tts-diag-kpi-lbl">Request ID</span>
-          <div class="tts-diag-kpi-val"><code>${escapeHtml(active.requestId)}</code><small>${active.sceneIndex != null ? `Scene #${active.sceneIndex + 1}` : "Direct TTS"}${active.deduped ? " • Deduped" : ""}</small></div>
+          <span class="tts-diag-kpi-lbl">Inference Runtime</span>
+          <div class="tts-diag-kpi-val"><code>${escapeHtml(ved?.inferenceRuntime || active.activeModel || "Gemini Free Style-Aware TTS + Broadcast DSP")}</code><small>${ved?.errorCategory ? `Error Category: ${escapeHtml(ved.errorCategory)}` : `Status: ${escapeHtml(ved?.audioGenerationStatus || active.overallStatus)}`}</small></div>
         </div>
         <div class="tts-diag-kpi">
           <span class="tts-diag-kpi-lbl">Durasi / Retry / Fallback</span>
-          <div class="tts-diag-kpi-val"><strong>${active.totalDurationMs} ms</strong><small>Retry: ${active.totalRetries} • Fallback: ${active.fallbackUsed ? "YA" : "TIDAK"}</small></div>
+          <div class="tts-diag-kpi-val"><strong>${active.totalDurationMs} ms</strong><small>Retry: ${ved?.retryAttempts ?? active.totalRetries} • Fallback: ${active.fallbackUsed ? "YA" : "TIDAK (Blocked)"}</small></div>
         </div>
         <div class="tts-diag-kpi">
-          <span class="tts-diag-kpi-lbl">Waktu Kejadian</span>
-          <div class="tts-diag-kpi-val"><strong>${escapeHtml(formatTimeLocal(active.completedAt))}</strong><small><code>${escapeHtml(active.startedAt || "-")}</code></small></div>
+          <span class="tts-diag-kpi-lbl">Request ID &amp; Audio Status</span>
+          <div class="tts-diag-kpi-val"><code>${escapeHtml(active.requestId)}</code><small>${escapeHtml(ved?.audioGenerationStatus || active.overallStatus)} • ${escapeHtml(formatTimeLocal(active.completedAt))}</small></div>
         </div>
       `;
     }

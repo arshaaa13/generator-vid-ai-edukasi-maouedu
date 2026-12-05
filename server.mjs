@@ -43,7 +43,9 @@ import {
   recordSceneFeedback,
   rollbackDirectorPlaybook
 } from "./lib/video-ai/director-brain.js";
-import { getTrainedVoiceProfile } from "./lib/voice-ai/gemini-tts-engine.js";
+import { getGeminiEngineCacheSize, getTrainedVoiceProfile } from "./lib/voice-ai/gemini-tts-engine.js";
+import { getProductionVoiceStatus } from "./lib/voice-ai/production-voice-lock.js";
+import { getTtsOrchestratorStats } from "./lib/voice-ai/tts-orchestrator.js";
 import { calibrateFreeVoiceProfile } from "./lib/voice-ai/voice-trainer.js";
 import { fetchLiveGeminiModels, getBuiltinGeminiCatalog } from "./lib/video-ai/gemini-models.js";
 import { collectSumopodKeys, fetchSumopodModels } from "./lib/video-ai/sumopod-client.js";
@@ -142,9 +144,13 @@ const server = http.createServer(async (req, res) => {
       const hasSumopodEnvKey = collectSumopodKeys().length > 0;
       return sendJson(res, 200, {
         elevenlabsVoiceId: process.env.ELEVENLABS_VOICE_ID || CHARACTER_BIBLE.defaultVoiceId,
-        defaultVoiceProvider: CHARACTER_BIBLE.defaultVoiceProvider || "gemini_free",
-        defaultFreePreset: CHARACTER_BIBLE.defaultFreePreset || "maou_overlord",
+        defaultVoiceProvider: "gemini_free",
+        defaultFreePreset: "maou_overlord",
         trainedVoiceProfile: getTrainedVoiceProfile(),
+        productionVoiceStatus: getProductionVoiceStatus({
+          hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
+          memoryCacheCount: getTtsOrchestratorStats().cacheSize + getGeminiEngineCacheSize()
+        }),
         geminiCatalog: getBuiltinGeminiCatalog(),
         hasElevenlabsEnvKey: Boolean(process.env.ELEVENLABS_API_KEY),
         hasGeminiEnvKey: Boolean(process.env.GEMINI_API_KEY),
@@ -627,22 +633,23 @@ const server = http.createServer(async (req, res) => {
       const result = await synthesizeSpeechStateless({
         text: body.text,
         voiceId: body.voiceId,
-        elevenlabsApiKey: body.elevenlabsApiKey || "",
-        voiceProvider: body.voiceProvider || "gemini_free",
-        voicePreset: body.voicePreset || "maou_overlord",
+        elevenlabsApiKey: "",
+        voiceProvider: "gemini_free",
+        voicePreset: "maou_overlord",
         phase: body.phase || "JADI",
         geminiApiKey: body.geminiApiKey || "",
         geminiTtsModel: body.geminiTtsModel || "",
-        customVoiceProfile: body.customVoiceProfile || null,
-        preferClientNeuralBackup: Boolean(body.preferClientNeuralBackup),
-        forceGttsFallback: Boolean(body.forceGttsFallback),
-        allowGttsFallback: Boolean(body.allowGttsFallback),
-        fallbackStage: body.fallbackStage || "",
+        customVoiceProfile: null,
+        preferClientNeuralBackup: false,
+        forceGttsFallback: false,
+        allowGttsFallback: false,
+        fallbackStage: "",
         clientAttempts: Array.isArray(body.clientAttempts) ? body.clientAttempts : [],
         requestId: body.requestId || "",
-        lockedProvider: body.lockedProvider || "",
-        disableModelRotation: body.disableModelRotation !== false,
-        allowAutoProviderFallback: body.allowAutoProviderFallback !== false,
+        lockedProvider: "gemini_free",
+        disableModelRotation: true,
+        allowAutoProviderFallback: false,
+        strictProductionVoiceLock: true,
         bypassCache: Boolean(body.bypassCache)
       });
       return sendJson(res, 200, result);

@@ -5,5 +5,9 @@ node_modules/
 .vercel/
 config.json
 public/output/
+.tools/
+staging/
+artifacts/
+.vscode/
 .DS_Store
 Thumbs.db

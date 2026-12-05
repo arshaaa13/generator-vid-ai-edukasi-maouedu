@@ -6,6 +6,70 @@
 
 export const SEMANTIC_ASSET_REGISTRY = Object.freeze({
   // =========================================================================
+  // 0. BOTANICAL RICE FIELD & AGRICULTURAL INFRASTRUCTURE
+  // =========================================================================
+  botanical_rice_paddy_terrace: Object.freeze({
+    assetType: "botanical_rice_paddy_terrace",
+    category: "agricultural_environment",
+    label: "Terraced Wet-Mud Rice Paddy with Multi-Tiller Botanical Clumps",
+    defaultDimensions: [2.25, 0.95, 4.6],
+    materials: ["wet_paddy_mud", "reflective_water", "botanical_rice_foliage", "golden_grain_panicles"],
+    collision: { shape: "crop_terrace", walkableInterior: false },
+    anchorPoints: { base: [0, 0, 0], heroInspectPlant: [-0.82, 0.35, -0.66] },
+    interactionPoints: { inspectStandPos: [-0.14, 0, -0.58] },
+    animationCapabilities: ["wind_foliage_sway", "pest_cluster_toggle", "predator_insects", "water_level_rise"],
+    artDirectionSupport: ["premium_stylized_3d", "semi_realistic_3d", "realistic_educational_diorama"]
+  }),
+  irrigation_sluice_gate: Object.freeze({
+    assetType: "irrigation_sluice_gate",
+    category: "agricultural_infrastructure",
+    label: "Timber & Stone Irrigation Sluice Gate with Forged Iron Handle",
+    defaultDimensions: [0.96, 0.92, 0.42],
+    materials: ["canal_stone", "weathered_cedar_plank", "forged_iron", "reflective_water"],
+    collision: { shape: "aabb", walkableInterior: false },
+    anchorPoints: { base: [0, 0, 0], liftHandle: [0.76, 0.50, -0.55] },
+    interactionPoints: { operateStandPos: [0.32, 0, -0.45] },
+    animationCapabilities: ["vertical_gate_lift", "irrigation_water_surge"],
+    artDirectionSupport: ["premium_stylized_3d", "semi_realistic_3d", "realistic_educational_diorama"]
+  }),
+  prepared_soil_amendment_bed: Object.freeze({
+    assetType: "prepared_soil_amendment_bed",
+    category: "agricultural_terrain",
+    label: "Prepared Wet Soil Testing & Seedling Transplanting Bed",
+    defaultDimensions: [0.95, 0.12, 0.95],
+    materials: ["wet_paddy_mud", "dolomite_mineral_dust"],
+    collision: { shape: "ground_patch" },
+    anchorPoints: { base: [0, 0, 0], soilContactSurface: [-0.78, -0.01, 0.52] },
+    interactionPoints: { workStandPos: [-0.18, 0, 0.52] },
+    animationCapabilities: ["dolomite_coating_progress", "seedling_planting_slots"],
+    artDirectionSupport: ["premium_stylized_3d", "semi_realistic_3d", "realistic_educational_diorama"]
+  }),
+  saung_sawah_shelter: Object.freeze({
+    assetType: "saung_sawah_shelter",
+    category: "rural_architecture",
+    label: "Traditional Elevated Bamboo & Thatch Saung Sawah Shelter",
+    defaultDimensions: [1.55, 1.78, 1.25],
+    materials: ["woven_bamboo", "thatch_roof", "natural_timber_slats"],
+    collision: { shape: "aabb" },
+    anchorPoints: { base: [0, 0, 0] },
+    interactionPoints: {},
+    animationCapabilities: ["static_architecture"],
+    artDirectionSupport: ["premium_stylized_3d", "semi_realistic_3d", "realistic_educational_diorama"]
+  }),
+  curved_coconut_palm_grove: Object.freeze({
+    assetType: "curved_coconut_palm_grove",
+    category: "foliage",
+    label: "Segmented Curved Coconut Palms with Arched Pinnate Fronds",
+    defaultDimensions: [3.2, 2.8, 1.2],
+    materials: ["palm_bark", "botanical_palm_fronds"],
+    collision: { shape: "backdrop" },
+    anchorPoints: { base: [0, 0, 0] },
+    interactionPoints: {},
+    animationCapabilities: ["wind_foliage_sway"],
+    artDirectionSupport: ["premium_stylized_3d", "semi_realistic_3d", "realistic_educational_diorama"]
+  }),
+
+  // =========================================================================
   // 1. KOI POND & AQUATIC ARCHITECTURE
   // =========================================================================
   koi_pond_cutaway_basin: Object.freeze({

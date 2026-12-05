@@ -1,0 +1,65 @@
+{
+  "schemaVersion": "1.0.0",
+  "lockedAt": "2026-12-05T21:42:00+07:00",
+  "productionVoiceDisplayName": "Custom Trained 91% Voice",
+  "zeroCostEnforced": true,
+  "budgetIDR": 0,
+  "usesPaidElevenLabsApi": false,
+  "approvedModel": {
+    "trainedModelName": "maou_overlord_algenib_dsp_v1",
+    "profileFile": "lib/voice-ai/trained-voice-profile.json",
+    "profileSha256": "15772bc6d9f04767817066dcc65daa32e2e976b7be52256ccfa95b53188f0645",
+    "backupFile": "lib/voice-ai/backups/trained-voice-profile.v1.0.0.approved.backup.json",
+    "backupSha256": "15772bc6d9f04767817066dcc65daa32e2e976b7be52256ccfa95b53188f0645",
+    "dspEngineFile": "lib/voice-ai/audio-dsp.js",
+    "dspEngineSha256": "025b578098907b735b96dd9e2e6fd77a70e527f5e67f1a39f10ebcc3b131642d",
+    "profileVersion": "1.0.0",
+    "originalCalibratedAt": "2026-11-27T18:22:00+07:00",
+    "calibrationCommit": "3488f90eef3d2fd8c7e39fb5253b571603ec555b",
+    "registerLockCommit": "b8809b2ee1adef6bb722cf765678d0a6a1ffa5d7",
+    "architecture": "Calibrated Style-Aware Neural TTS (Algenib) + Pure-Node 24kHz 16-bit PCM Studio Broadcast Mastering DSP",
+    "voiceProfileId": "maou_overlord",
+    "speakerId": "Algenib",
+    "inferenceRuntime": "Gemini Free Style-Aware TTS (gemini-2.5-flash-preview-tts primary / gemini-3.1-flash-tts-preview secondary) + Node Broadcast PCM DSP",
+    "primaryInferenceModel": "gemini-2.5-flash-preview-tts",
+    "allowedStyleAwareModels": [
+      "gemini-2.5-flash-preview-tts",
+      "gemini-3.1-flash-tts-preview"
+    ],
+    "excludedNonStyleLiteralModels": [
+      "gemini-3.8-flash-tts",
+      "gemini-3.8-flash-lite-tts"
+    ],
+    "disallowedProductionSubstitutes": [
+      "elevenlabs",
+      "piper_neural",
+      "piper_neural_backup",
+      "azure_neural",
+      "gtts_baritone"
+    ],
+    "audioPreprocessing": "normalizeIndonesianSpeechText + buildTrainedDirectorSpeechPrompt (register-locked HOOK/TAPI/JADI/CLIMAX)",
+    "audioPostprocessingDsp": {
+      "sampleRateHz": 24000,
+      "pitchSemitones": 0.0,
+      "speakingRate": 1.04,
+      "highPassHz": 68,
+      "bassBoostHz": 145,
+      "bassBoostDb": 4.2,
+      "midCutHz": 420,
+      "midCutDb": -2.2,
+      "presenceBoostHz": 2900,
+      "presenceBoostDb": 3.0,
+      "saturationDrive": 0.16,
+      "targetRmsDb": -15.5,
+      "softLimiterCeilingLinear": 0.891
+    }
+  },
+  "similarityAuditRecord": {
+    "reportedSimilarityPct": 91,
+    "measuredRawF0Hz": 84.2,
+    "targetReferenceF0RangeHz": [78, 96],
+    "targetReferenceRmsDb": -15.5,
+    "independentlyReverifiedAgainstRawElevenLabsAudio": false,
+    "honestProvenanceNote": "The 91% figure is the user's self-calibrated estimate stored in lib/voice-ai/trained-voice-profile.json (calibrated 2026-11-27 against target acoustic specs for Maou Vaelen). No raw paid ElevenLabs reference audio file is stored in the repository; validation compares live outputs acoustically against previously approved maou_overlord (Algenib + Broadcast DSP) WAV recordings without fabricating similarity scores."
+  }
+}

@@ -72,13 +72,13 @@ export const WORKFLOW_STAGE_DEFS = [
     id: "voice",
     step: 6,
     icon: "🎙️",
-    title: "Sulih Suara ElevenLabs",
-    shortLabel: "6. Suara AI",
-    actor: "ElevenLabs Male TTS Engine",
+    title: "Production Voice: Custom Trained 91% Voice",
+    shortLabel: "6. Voice 91%",
+    actor: "maou_overlord_algenib_dsp_v1 (IDR 0)",
     endpoint: "POST /api/tts",
     description:
-      "Merekam narasi suara cowok tegas ElevenLabs (Brian / preset pilihan) tiap scene + menyinkronkan durasi subtitle kotak kuning & gelombang suara MC.",
-    defaultDetail: "Suara cowok ElevenLabs terkunci",
+      "Merekam narasi menggunakan Custom Trained 91% Voice (Algenib + Broadcast DSP • IDR 0) secara seragam di tiap scene + sinkronisasi Maou Sprite Lip-Sync (RMS + ZCR + 6 viseme) & subtitle.",
+    defaultDetail: "Production Voice: Custom Trained 91% Voice terkunci",
     rerunAction: "rerunVoice"
   },
   {
@@ -315,23 +315,27 @@ export class MaouPromptToVideoWorkflow {
         this.skipStage("vision_qc", "Nonaktif (bisa klik QC manual)");
       }
 
-      // Stage 6: Locked ElevenLabs Male Voiceover Synthesis
+      // Stage 6: Exclusive Custom Trained 91% Voice Synthesis (NO silent fallback!)
       currentStage = "voice";
-      this.beginStage("voice", `Merekam suara ElevenLabs 0/${scriptData.scenes.length}...`);
+      this.beginStage("voice", `Merekam Custom Trained 91% Voice 0/${scriptData.scenes.length}...`);
       const voiceRes = await handlers.onVoiceSynthesis?.(scriptData, (doneIdx, total) => {
         const cur = this.stages.get("voice");
         if (cur && cur.status === "running") {
-          cur.detail = `Merekam suara ElevenLabs ${doneIdx}/${total}...`;
+          cur.detail = `Merekam Custom Trained 91% Voice ${doneIdx}/${total}...`;
           this.emit();
         }
       });
       summary.voiceReadyCount = voiceRes?.readyCount ?? 0;
-      if (summary.voiceReadyCount === 0 && scriptData.scenes.length > 0) {
-        this.failStage("voice", voiceRes?.lastError || "Cek API key / kuota ElevenLabs di ⚙️ API & Voice");
+      if (summary.voiceReadyCount < scriptData.scenes.length && scriptData.scenes.length > 0) {
+        const errDetail =
+          voiceRes?.lastError ||
+          `Custom Trained 91% Voice hanya berhasil ${summary.voiceReadyCount}/${scriptData.scenes.length} scene — render dihentikan (silent fallback diblokir).`;
+        this.failStage("voice", errDetail);
+        throw new Error(errDetail);
       } else {
         this.completeStage(
           "voice",
-          `${summary.voiceReadyCount}/${scriptData.scenes.length} audio ElevenLabs (${voiceRes?.voiceId || "Brian"})`,
+          `${summary.voiceReadyCount}/${scriptData.scenes.length} audio Custom Trained 91% Voice (${voiceRes?.voiceId || "maou_overlord"})`,
           `${summary.voiceReadyCount}/${scriptData.scenes.length} OK`
         );
       }

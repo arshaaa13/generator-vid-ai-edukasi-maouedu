@@ -47,6 +47,177 @@ export function updateProgressiveConstructionState({
   const ev = actionFrame?.physicalEvents || {};
 
   // =========================================================================
+  // 0. OBJECT-AWARE BOTANICAL RICE FIELD PHYSICAL CONSEQUENCES (SEQUENCES 1-10)
+  // =========================================================================
+  if (category === "rice_field" && handles.riceField) {
+    const rf = handles.riceField;
+    const rEv = ev.rice || {
+      stage: Math.min(10, stageIndex + 1),
+      phReadout: stageIndex >= 2 ? 6.8 : 5.2,
+      dolomiteCoverage: stageIndex >= 2 ? 1.0 : 0.0,
+      sluiceLift: stageIndex >= 3 ? 0.30 : 0.0,
+      irrigationLevel: stageIndex >= 3 ? 1.0 : 0.25,
+      pestVisible: stageIndex === 5 || stageIndex === 6,
+      pestCleared: stageIndex >= 6 ? 1.0 : 0.0,
+      predatorsActive: stageIndex >= 6,
+      seedlingsPlanted: stageIndex >= 7 ? 4 : 0
+    };
+
+    // 1. Live Soil pH Meter LCD Readout Update (5.2 Acidic -> 6.8 Neutralized!)
+    const phTool = handles.tools?.soil_ph_meter;
+    if (phTool?.userData?.lcdCanvas && phTool.userData.lcdTex) {
+      const ctx = phTool.userData.lcdCanvas.getContext("2d");
+      const val = Number(rEv.phReadout ?? 5.2).toFixed(1);
+      ctx.fillStyle = Number(val) >= 6.4 ? "#14532d" : "#7c2d12";
+      ctx.fillRect(0, 0, 128, 64);
+      ctx.fillStyle = Number(val) >= 6.4 ? "#86efac" : "#fde047";
+      ctx.font = "bold 28px monospace";
+      ctx.fillText(`pH ${val}`, 12, 42);
+      phTool.userData.lcdTex.needsUpdate = true;
+    }
+
+    // 2. Dolomite Lime Coating + Falling White Mineral Granules
+    const dCov = clamp01(rEv.dolomiteCoverage || 0);
+    if (rf.dolomiteDustMat) {
+      rf.dolomiteDustMat.opacity = dCov * 0.72;
+    }
+    if (rf.soilPatchMat) {
+      // Acidic reddish-brown transitions smoothly toward healthy rich dark loam!
+      rf.soilPatchMat.color.setRGB(
+        lerp(0.36, 0.26, dCov),
+        lerp(0.22, 0.20, dCov),
+        lerp(0.13, 0.15, dCov)
+      );
+    }
+    if (rf.dolomiteParticles) {
+      const tipSrc = actionFrame?.rightHandWorld || [-0.56, 0.52, 0.52];
+      rf.dolomiteParticles.forEach((pt, idx) => {
+        if (rEv.dolomitePourActive) {
+          pt.visible = true;
+          const u = (tSec * 2.6 + idx * 0.09) % 1;
+          pt.position.set(
+            tipSrc[0] - 0.14 - u * 0.12 + ((idx % 3) - 1) * 0.07,
+            Math.max(-0.01, tipSrc[1] - 0.04 - u * u * 0.56),
+            tipSrc[2] + ((idx % 5) - 2) * 0.05
+          );
+        } else {
+          pt.visible = false;
+        }
+      });
+    }
+
+    // 3. Functional Sluice Gate Board Lift + Irrigation Surge + Rising Paddy Floodwater!
+    const liftH = Number(rEv.sluiceLift || 0);
+    if (rf.sluiceBoard) {
+      rf.sluiceBoard.position.y = liftH;
+    }
+    if (rf.irrigationSurge) {
+      rf.irrigationSurge.visible = Boolean(rEv.irrigationSurgeActive || liftH > 0.15);
+      if (rf.irrigationSurge.visible) {
+        rf.irrigationSurge.scale.set(1, 0.92 + Math.sin(tSec * 14) * 0.08, 1);
+      }
+    }
+    const irrLevel = clamp01(rEv.irrigationLevel ?? 0.25);
+    if (rf.leftPaddyWater) {
+      rf.leftPaddyWater.position.y = lerp(-0.105, -0.058, irrLevel);
+    }
+    if (rf.canalWater) {
+      rf.canalWater.position.y = lerp(-0.22, -0.15, irrLevel);
+    }
+
+    // 4. Pest Cluster (Wereng), Subtle Leaf Yellowing, Organic Neem Spray Mist & Beneficial Ladybugs!
+    const heroClump = rf.heroInspectClump;
+    if (heroClump) {
+      const pestFade = 1.0 - clamp01(rEv.pestCleared || 0);
+      if (heroClump.pestCluster) {
+        heroClump.pestCluster.visible = Boolean(rEv.pestVisible && pestFade > 0.05);
+        if (heroClump.pestCluster.visible) {
+          heroClump.pestCluster.scale.setScalar(Math.max(0.1, pestFade));
+          heroClump.pestCluster.rotation.y = Math.sin(tSec * 5) * 0.12;
+        }
+      }
+      if (heroClump.predatorInsects) {
+        heroClump.predatorInsects.visible = Boolean(rEv.predatorsActive);
+        if (heroClump.predatorInsects.visible) {
+          heroClump.predatorInsects.position.y = Math.sin(tSec * 3.5) * 0.02;
+        }
+      }
+      if (heroClump.leafMat) {
+        const sick = rEv.pestVisible ? pestFade : 0;
+        heroClump.leafMat.color.setHSL(lerp(0.25, 0.16, sick), lerp(0.54, 0.62, sick), lerp(0.36, 0.44, sick));
+      }
+    }
+    if (rf.sprayMistPuffs) {
+      const src = actionFrame?.rightHandWorld || [-0.52, 0.44, -0.60];
+      rf.sprayMistPuffs.forEach((puff, idx) => {
+        if (rEv.sprayMistActive) {
+          puff.visible = true;
+          const u = (tSec * 3.2 + idx * 0.14) % 1;
+          puff.position.set(
+            src[0] - 0.14 - u * 0.24,
+            src[1] + 0.10 - u * 0.12 + Math.sin(idx + tSec * 4) * 0.03,
+            src[2] - 0.04 + ((idx % 3) - 1) * 0.05 * u
+          );
+          const sc = 0.45 + u * 1.35;
+          puff.scale.set(sc, sc, sc);
+          if (puff.material) puff.material.opacity = (1 - u) * 0.52;
+        } else {
+          puff.visible = false;
+        }
+      });
+    }
+
+    // 5. Planted Rice Seedlings Remaining Rooted After Explicit Hand Release!
+    const plantedN = Number(rEv.seedlingsPlanted || 0);
+    if (rf.plantedSeedlings) {
+      rf.plantedSeedlings.forEach((sClump, idx) => {
+        sClump.group.visible = idx < plantedN;
+      });
+    }
+
+    // 6. Watering Can Droplet Stream Arc onto Planted Seedlings
+    if (rf.waterArcDrops) {
+      const src = actionFrame?.rightHandWorld || [-0.46, 0.56, 0.06];
+      rf.waterArcDrops.forEach((drop, idx) => {
+        if (rEv.wateringArcActive) {
+          drop.visible = true;
+          const u = (tSec * 2.8 + idx * 0.085) % 1;
+          drop.position.set(
+            src[0] - 0.24 - u * 0.22 + ((idx % 3) - 1) * 0.04 * u,
+            Math.max(-0.04, src[1] - 0.02 - u * u * 0.58),
+            src[2] + ((idx % 4) - 1.5) * 0.04 * u
+          );
+        } else {
+          drop.visible = false;
+        }
+      });
+    }
+
+    // 7. Continuous Water Ripples on Canal & Flooded Paddy
+    if (rf.waterRipples) {
+      rf.waterRipples.forEach((ring, idx) => {
+        const u = (tSec * 0.78 + idx * 0.18) % 1;
+        const sc = 0.5 + u * 2.6;
+        ring.scale.set(sc, sc, 1);
+        if (ring.material) ring.material.opacity = (1 - u) * 0.48;
+      });
+    }
+
+    telemetry.waterFillLevel = Number(irrLevel.toFixed(4));
+    telemetry.overallBuildProgress = Number(clamp01((stageIndex + p) / 10).toFixed(4));
+    telemetry.riceConsequences = {
+      phReadout: rEv.phReadout,
+      dolomiteCoverage: Number(dCov.toFixed(3)),
+      sluiceLiftM: Number(liftH.toFixed(3)),
+      irrigationLevel: Number(irrLevel.toFixed(3)),
+      pestClearedRatio: Number(clamp01(rEv.pestCleared || 0).toFixed(3)),
+      seedlingsPlantedCount: plantedN,
+      wateringActive: Boolean(rEv.wateringArcActive)
+    };
+    return telemetry;
+  }
+
+  // =========================================================================
   // 1. 6-STAGE PROGRESSIVE KOI POND CONSTRUCTION
   // =========================================================================
   if (category === "koi_pond" && handles.pondBasin) {

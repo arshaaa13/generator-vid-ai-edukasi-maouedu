@@ -4,6 +4,7 @@
 // BEFORE any 3D geometry is instantiated!
 
 import { ART_DIRECTION_PROFILES, SPATIAL_CONSTRUCTION_RULES } from "./creative-knowledge-base.js";
+import { resolveSceneLightingPlan, validateSceneStyleConsistency } from "./art-direction-system.js";
 
 function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v));
@@ -142,6 +143,17 @@ export function validateAndNormalizeSceneSpec(rawSpec = {}) {
   if (Array.isArray(rawSpec?.environmentalActivities) && rawSpec.environmentalActivities.length >= 1) completeness += 10;
   if (Array.isArray(rawSpec?.motionPlan?.stages) && rawSpec.motionPlan.stages.length >= 1) completeness += 10;
 
+  const resolvedLighting = resolveSceneLightingPlan(
+    String(rawSpec?.lightingMood || "day_garden"),
+    String(rawSpec?.category || "")
+  );
+  const styleValidation = validateSceneStyleConsistency({
+    artDirection: artDirectionProfile,
+    mainStructures,
+    supportingStructures
+  });
+  checks.push({ rule: "art_direction_style_consistency", passed: styleValidation.consistent });
+
   return {
     schemaVersion: "maou_scene_spec_v2",
     concept: {
@@ -166,12 +178,13 @@ export function validateAndNormalizeSceneSpec(rawSpec = {}) {
     },
     artDirection: artDirectionProfile,
     lighting: {
-      mood: String(rawSpec?.lightingMood || "day_garden"),
-      sunColor: artDirectionProfile.sunColor,
-      sunIntensity: artDirectionProfile.sunIntensity,
-      hemiIntensity: artDirectionProfile.hemiIntensity,
-      rimColor: artDirectionProfile.rimColor,
-      exposure: artDirectionProfile.exposure
+      mood: String(rawSpec?.lightingMood || resolvedLighting.id || "day_garden"),
+      plan: resolvedLighting,
+      sunColor: resolvedLighting.sunColor ?? artDirectionProfile.sunColor,
+      sunIntensity: resolvedLighting.sunIntensity ?? artDirectionProfile.sunIntensity,
+      hemiIntensity: resolvedLighting.hemiIntensity ?? artDirectionProfile.hemiIntensity,
+      rimColor: resolvedLighting.rimColor ?? artDirectionProfile.rimColor,
+      exposure: resolvedLighting.exposure ?? artDirectionProfile.exposure
     },
     mainStructures,
     supportingStructures,
@@ -194,8 +207,9 @@ export function validateAndNormalizeSceneSpec(rawSpec = {}) {
     educationalNarrative: rawSpec?.educationalNarrative || { beats: [] },
     validation: {
       valid: checks.every((c) => c.passed),
-      rulesEvaluated: SPATIAL_CONSTRUCTION_RULES.length,
+      rulesEvaluated: SPATIAL_CONSTRUCTION_RULES.length + 1,
       checks,
+      styleConsistency: styleValidation,
       spatialRepairsApplied: repairs,
       semanticCompletenessScore: completeness
     }

@@ -272,6 +272,22 @@ export function updateLivingEnvironmentBehavior({
   // =========================================================================
   // 3. WATER RIPPLES, TRICKLE FILTER DROPLETS & WATERFALL CIRCULATION
   // =========================================================================
+  // Deterministic animated water ripple & underwater caustic UV/normal scrolling!
+  if (Array.isArray(handles.animatedWaterMaterials) && handles.animatedWaterMaterials.length > 0 && waterActive) {
+    telemetry.waterRipplesActive = true;
+    for (const entry of handles.animatedWaterMaterials) {
+      const mat = entry?.mat;
+      if (!mat) continue;
+      const vx = entry.vx ?? 0.028;
+      const vy = entry.vy ?? 0.016;
+      const ox = (tSec * vx) % 1;
+      const oy = (tSec * vy + Math.sin(tSec * 0.85) * 0.012) % 1;
+      if (mat.normalMap?.offset) mat.normalMap.offset.set(ox, oy);
+      if (mat.map?.offset) mat.map.offset.set(ox * 0.75, oy * 0.75);
+      if (mat.roughnessMap?.offset) mat.roughnessMap.offset.set(ox * 0.5, oy * 0.5);
+    }
+  }
+
   if (handles.pondBasin?.rippleRings && waterActive) {
     telemetry.waterRipplesActive = true;
     handles.pondBasin.rippleRings.forEach((ring, idx) => {

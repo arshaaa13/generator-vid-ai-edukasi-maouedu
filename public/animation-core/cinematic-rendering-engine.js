@@ -1,25 +1,72 @@
-// MaouEdu Animation Evolution — Phase 3: Native Cinematic Rendering Engine (WebGL2 Production Pipeline)
-// Provides studio softbox PMREM environment lighting, MeshPhysicalMaterial PBR character/prop upgrades,
-// procedural fabric/skin/iris micro-textures, tuned soft shadows, native zero-dependency WebGL2 post-processing
-// (selective bloom, shot-aware subtle DoF, filmic S-curve color grading, vignette), and an isolated
-// experimental WebGPU capability probe (WebGL2 remains the authoritative deterministic production backend).
+// MaouEdu Animation Evolution — Phase 3 + Premium Art Direction Cinematic Rendering Engine
+// Provides scene-specific HDR PMREM environment maps, stylized atmospheric sky domes,
+// Sobel normal-mapped MeshPhysicalMaterial character PBR, tuned soft shadows,
+// preview/standard/production execution presets, and native zero-dependency WebGL2 post-processing
+// (selective bloom, shot-aware subtle DoF, filmic ACES color grading, vignette).
+
+import { getPremiumPbrTextureSet } from "./premium-pbr-material-system.js";
 
 function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v));
 }
 
 export const RENDER_QUALITY_PRESETS = Object.freeze({
+  production: Object.freeze({
+    id: "production",
+    label: "Production Film Export (30 FPS)",
+    enablePostPass: true,
+    enablePhysicalPBR: true,
+    bloomStrength: 0.18,
+    bloomThreshold: 0.86,
+    dofStrength: 0.36,
+    contrastBoost: 1.06,
+    saturationBoost: 1.05,
+    vignetteStrength: 0.14,
+    shadowMapSize: 2048,
+    shadowRadius: 3.2,
+    envIntensity: 0.94
+  }),
+  standard: Object.freeze({
+    id: "standard",
+    label: "Standard Studio",
+    enablePostPass: true,
+    enablePhysicalPBR: true,
+    bloomStrength: 0.14,
+    bloomThreshold: 0.88,
+    dofStrength: 0.24,
+    contrastBoost: 1.04,
+    saturationBoost: 1.03,
+    vignetteStrength: 0.12,
+    shadowMapSize: 1024,
+    shadowRadius: 2.6,
+    envIntensity: 0.88
+  }),
+  preview: Object.freeze({
+    id: "preview",
+    label: "Preview (Fast Interactive)",
+    enablePostPass: false,
+    enablePhysicalPBR: true,
+    bloomStrength: 0.0,
+    bloomThreshold: 1.0,
+    dofStrength: 0.0,
+    contrastBoost: 1.0,
+    saturationBoost: 1.0,
+    vignetteStrength: 0.0,
+    shadowMapSize: 1024,
+    shadowRadius: 2.0,
+    envIntensity: 0.82
+  }),
   cinematic: Object.freeze({
     id: "cinematic",
     label: "Cinematic Studio (Default)",
     enablePostPass: true,
     enablePhysicalPBR: true,
-    bloomStrength: 0.22,
-    bloomThreshold: 0.84,
-    dofStrength: 0.42,
-    contrastBoost: 1.07,
-    saturationBoost: 1.06,
-    vignetteStrength: 0.18,
+    bloomStrength: 0.20,
+    bloomThreshold: 0.85,
+    dofStrength: 0.38,
+    contrastBoost: 1.06,
+    saturationBoost: 1.05,
+    vignetteStrength: 0.15,
     shadowMapSize: 2048,
     shadowRadius: 3.0,
     envIntensity: 0.92
@@ -74,18 +121,17 @@ export function probeExperimentalWebGPU() {
 }
 
 /**
- * High-contrast Cinematic Studio Softbox Environment Map (Obsidian enclosure + warm key softbox +
- * cool cyan fill + Maou gold/crimson rim panels + warm wood bounce floor).
+ * Scene-Specific Procedural HDR PMREM Environment Map Builder.
+ * Builds calibrated sky-dome / studio reflection boxes tailored per environment mood so water,
+ * wet koi scales, forged iron, skin sheen, and timber pick up authentic scene-matched reflections!
  * Zero external HDR downloads — 100% deterministic offline and online!
  */
-export function createCinematicStudioEnvMap(THREE, renderer) {
+export function createCinematicStudioEnvMap(THREE, renderer, envMood = "studio_day") {
   if (!THREE || !renderer || typeof THREE.PMREMGenerator !== "function") return null;
   try {
     const pmrem = new THREE.PMREMGenerator(renderer);
     pmrem.compileEquirectangularShader?.();
     const envScene = new THREE.Scene();
-    // Deep studio obsidian enclosure makes specular highlights & softbox reflections sculpt 3D forms cleanly!
-    envScene.background = new THREE.Color(0x162033);
 
     const addPanel = (w, h, colorHex, pos, rot) => {
       const m = new THREE.Mesh(
@@ -97,18 +143,49 @@ export function createCinematicStudioEnvMap(THREE, renderer) {
       envScene.add(m);
     };
 
-    // Overhead warm studio softbox
-    addPanel(11, 9, 0xfff8eb, [0, 7.5, 1.0], [Math.PI / 2, 0, 0]);
-    // 3/4 warm key light bank (front-right)
-    addPanel(8, 6.5, 0xfef3c7, [7.2, 4.2, 4.8], [0, -Math.PI * 0.36, 0]);
-    // Cool cyan-sky fill softbox (front-left) for rich warm/cool filmic depth
-    addPanel(9, 6.0, 0x7dd3fc, [-7.8, 3.4, 3.2], [0, Math.PI * 0.42, 0]);
-    // Maou signature warm-gold studio rim strip (rear-left)
-    addPanel(7.5, 3.6, 0xf59e0b, [-3.6, 4.0, -7.2], [0.22, 0.38, 0]);
-    // Subtle crimson accent bounce strip (rear-right low)
-    addPanel(5.5, 2.2, 0x9f1239, [4.6, 1.6, -7.0], [0, -0.45, 0]);
-    // Warm satin wood bounce floor
-    addPanel(16, 16, 0x6b533b, [0, -6.2, 0], [-Math.PI / 2, 0, 0]);
+    if (envMood === "morning_farm" || envMood === "chicken_morning") {
+      // Warm Tropical Morning Sky + Golden Sun Disc + Cool Cerulean Fill + Warm Earth/Foliage Bounce
+      envScene.background = new THREE.Color(0x7cc0f0);
+      addPanel(16, 16, 0x9bd6fb, [0, 8.2, 0], [Math.PI / 2, 0, 0]);
+      addPanel(7.5, 7.5, 0xfff5d4, [7.8, 6.2, 5.2], [0.32, -Math.PI * 0.34, 0]);
+      addPanel(11, 6.5, 0xfef0d0, [0, 2.2, -9.2], [0, 0, 0]); // warm sunlit horizon band
+      addPanel(9.5, 6.0, 0xa8dcfb, [-8.4, 4.2, 3.0], [0, Math.PI * 0.44, 0]);
+      addPanel(18, 18, envMood === "chicken_morning" ? 0x8b6b42 : 0x5c6b3a, [0, -6.4, 0], [-Math.PI / 2, 0, 0]);
+    } else if (envMood === "day_garden") {
+      // Japanese Garden Courtyard Daylight: crisp sky + warm sun + shimmering aquatic cyan-emerald bounce
+      envScene.background = new THREE.Color(0x6fb5e8);
+      addPanel(15, 15, 0xbfe4fc, [0, 8.0, 0], [Math.PI / 2, 0, 0]);
+      addPanel(7.0, 6.5, 0xfff9e6, [7.2, 5.8, 5.4], [0.25, -Math.PI * 0.35, 0]);
+      addPanel(9.5, 5.5, 0xcceeff, [-8.0, 3.8, 2.8], [0, Math.PI * 0.42, 0]);
+      addPanel(8.0, 4.0, 0xfde68a, [-3.0, 3.5, -7.8], [0.18, 0.32, 0]);
+      addPanel(18, 18, 0x4f7568, [0, -6.2, 0], [-Math.PI / 2, 0, 0]);
+    } else if (envMood === "forest_canopy") {
+      // Sunlit Dappled Woodland: rich emerald canopy bounce + golden sun shafts + warm mossy floor
+      envScene.background = new THREE.Color(0x4d8a6e);
+      addPanel(14, 14, 0x98d8b4, [0, 8.2, 0], [Math.PI / 2, 0, 0]);
+      addPanel(6.8, 6.2, 0xfff0c2, [7.4, 5.6, 4.8], [0.28, -Math.PI * 0.36, 0]);
+      addPanel(9.0, 5.8, 0x7bc298, [-8.0, 3.6, 3.2], [0, Math.PI * 0.44, 0]);
+      addPanel(8.5, 4.5, 0xf5c86b, [-3.2, 4.2, -7.5], [0.22, 0.36, 0]);
+      addPanel(18, 18, 0x4a5b32, [0, -6.2, 0], [-Math.PI / 2, 0, 0]);
+    } else if (envMood === "geothermal_glow" || envMood === "aquarium_glow") {
+      // Atmospheric Bioluminescent / Aquatic Twilight: deep indigo sky + cyan & emerald glow + warm geothermal floor
+      const isAqua = envMood === "aquarium_glow";
+      envScene.background = new THREE.Color(isAqua ? 0x132b48 : 0x162038);
+      addPanel(12, 10, isAqua ? 0x67e8f9 : 0x5eead4, [0, 7.8, 0.8], [Math.PI / 2, 0, 0]);
+      addPanel(8.0, 6.0, isAqua ? 0xbae6fd : 0x99f6e4, [7.2, 4.5, 4.6], [0, -Math.PI * 0.36, 0]);
+      addPanel(8.5, 5.5, isAqua ? 0x38bdf8 : 0x22d3ee, [-7.6, 3.4, 3.0], [0, Math.PI * 0.42, 0]);
+      addPanel(7.0, 3.8, isAqua ? 0xf59e0b : 0xfb923c, [-2.8, 3.2, -7.4], [0.2, 0.35, 0]);
+      addPanel(16, 16, isAqua ? 0x1e3a5f : 0x432a24, [0, -6.2, 0], [-Math.PI / 2, 0, 0]);
+    } else {
+      // Classic MaouEdu High-Contrast Cinematic Studio Softbox
+      envScene.background = new THREE.Color(0x162033);
+      addPanel(11, 9, 0xfff8eb, [0, 7.5, 1.0], [Math.PI / 2, 0, 0]);
+      addPanel(8, 6.5, 0xfef3c7, [7.2, 4.2, 4.8], [0, -Math.PI * 0.36, 0]);
+      addPanel(9, 6.0, 0x7dd3fc, [-7.8, 3.4, 3.2], [0, Math.PI * 0.42, 0]);
+      addPanel(7.5, 3.6, 0xf59e0b, [-3.6, 4.0, -7.2], [0.22, 0.38, 0]);
+      addPanel(5.5, 2.2, 0x9f1239, [4.6, 1.6, -7.0], [0, -0.45, 0]);
+      addPanel(16, 16, 0x6b533b, [0, -6.2, 0], [-Math.PI / 2, 0, 0]);
+    }
 
     const rt = pmrem.fromScene(envScene, 0.035);
     pmrem.dispose();
@@ -125,73 +202,182 @@ export function createCinematicStudioEnvMap(THREE, renderer) {
 }
 
 /**
- * Generates deterministic procedural micro-textures for character PBR materials:
- * - Woven cotton fabric bump & roughness (hoodie, pants)
- * - Subtle stylized radial iris depth texture
+ * Builds a Stylized Animated-Film Atmospheric Sky Dome (BackSide sphere) painted directly from
+ * a SCENE_LIGHTING_PLANS entry: smooth zenith -> mid-sky -> warm sunlit horizon -> ground bounce,
+ * soft sun glow disc, and subtle painterly stylized clouds for outdoor daylight environments!
  */
-export function createCharacterPbrTextures(THREE) {
+export function buildAtmosphericSkyDome(THREE, lightingPlan = {}) {
+  if (typeof document === "undefined" || !THREE?.CanvasTexture || !THREE?.SphereGeometry) return null;
+  try {
+    const w = 512;
+    const h = 256;
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const g = c.getContext("2d");
+
+    const hexCss = (hex, fb) => {
+      if (typeof hex === "string") return hex;
+      if (typeof hex === "number") return "#" + hex.toString(16).padStart(6, "0");
+      return fb;
+    };
+
+    const zenith = hexCss(lightingPlan.skyZenith, "#5ca7e8");
+    const mid = hexCss(lightingPlan.skyMid, "#99d1f6");
+    const horizon = hexCss(lightingPlan.skyHorizon, "#fef0d4");
+    const ground = hexCss(lightingPlan.groundBounce, "#6f5a3e");
+
+    const grad = g.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0.0, zenith);
+    grad.addColorStop(0.32, mid);
+    grad.addColorStop(0.50, horizon);
+    grad.addColorStop(0.58, ground);
+    grad.addColorStop(1.0, ground);
+    g.fillStyle = grad;
+    g.fillRect(0, 0, w, h);
+
+    const isDarkMood =
+      lightingPlan.envMood === "geothermal_glow" ||
+      lightingPlan.envMood === "aquarium_glow" ||
+      lightingPlan.envMood === "studio_lab";
+
+    if (!isDarkMood) {
+      // Soft golden atmospheric sun halo near horizon/upper-right
+      const sunGrad = g.createRadialGradient(w * 0.68, h * 0.34, 4, w * 0.68, h * 0.34, 72);
+      sunGrad.addColorStop(0.0, "rgba(255, 251, 232, 0.92)");
+      sunGrad.addColorStop(0.28, "rgba(255, 240, 198, 0.42)");
+      sunGrad.addColorStop(1.0, "rgba(255, 240, 198, 0.0)");
+      g.fillStyle = sunGrad;
+      g.fillRect(0, 0, w, h * 0.56);
+
+      // Soft painterly animated-film stylized cloud wisps along mid-sky band
+      for (let i = 0; i < 16; i++) {
+        const cx = ((i * 89 + 42) % (w - 40)) + 20;
+        const cy = h * (0.24 + ((i * 19) % 18) * 0.011);
+        const rx = 28 + (i % 4) * 14;
+        const ry = 7 + (i % 3) * 4;
+        const cg = g.createRadialGradient(cx, cy, 2, cx, cy, rx);
+        cg.addColorStop(0.0, "rgba(255, 253, 248, 0.48)");
+        cg.addColorStop(0.6, "rgba(255, 250, 242, 0.20)");
+        cg.addColorStop(1.0, "rgba(255, 250, 242, 0.0)");
+        g.save();
+        g.translate(cx, cy);
+        g.scale(1.0, ry / rx);
+        g.fillStyle = cg;
+        g.beginPath();
+        g.arc(0, 0, rx, 0, Math.PI * 2);
+        g.fill();
+        g.restore();
+      }
+    } else if (lightingPlan.envMood === "geothermal_glow") {
+      // Subtle bioluminescent aurora-teal twilight mist + soft star points
+      const glow = g.createRadialGradient(w * 0.5, h * 0.42, 12, w * 0.5, h * 0.42, 130);
+      glow.addColorStop(0.0, "rgba(45, 212, 191, 0.24)");
+      glow.addColorStop(0.55, "rgba(56, 189, 248, 0.12)");
+      glow.addColorStop(1.0, "rgba(15, 23, 42, 0.0)");
+      g.fillStyle = glow;
+      g.fillRect(0, 0, w, h * 0.6);
+      g.fillStyle = "rgba(226, 242, 255, 0.62)";
+      for (let s = 0; s < 42; s++) {
+        const sx = (s * 127 + 31) % w;
+        const sy = (s * 43 + 11) % Math.floor(h * 0.42);
+        g.fillRect(sx, sy, 1.5, 1.5);
+      }
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    if ("colorSpace" in tex && THREE.SRGBColorSpace) {
+      tex.colorSpace = THREE.SRGBColorSpace;
+    }
+    tex.needsUpdate = true;
+
+    const dome = new THREE.Mesh(
+      new THREE.SphereGeometry(34, 24, 16),
+      new THREE.MeshBasicMaterial({
+        map: tex,
+        side: THREE.BackSide,
+        depthWrite: false,
+        fog: false
+      })
+    );
+    dome.name = "__maouAtmosphericSkyDome";
+    dome.renderOrder = -10;
+    dome.userData.isSkyDome = true;
+    return dome;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Generates deterministic Sobel normal-mapped procedural micro-textures for character PBR materials:
+ * - Woven cotton fabric normal & roughness (hoodie/shirt)
+ * - Twill denim normal & roughness (trousers)
+ * - Stylized hair strand normal & roughness
+ * - Layered stylized radial iris depth texture
+ */
+export function createCharacterPbrTextures(THREE, qualityProfile = "production") {
   if (typeof document === "undefined" || !THREE?.CanvasTexture) return null;
   try {
-    // 1. Woven Cotton Fabric (256x256 seamless)
-    const fSize = 256;
-    const cBump = document.createElement("canvas");
-    const cRough = document.createElement("canvas");
-    cBump.width = cRough.width = fSize;
-    cBump.height = cRough.height = fSize;
-    const gB = cBump.getContext("2d");
-    const gR = cRough.getContext("2d");
+    const cottonSet = getPremiumPbrTextureSet(THREE, "fabric_woven_cotton", {
+      qualityProfile,
+      repeatX: 6,
+      repeatY: 6
+    });
+    const twillSet = getPremiumPbrTextureSet(THREE, "fabric_twill_denim", {
+      qualityProfile,
+      repeatX: 6,
+      repeatY: 6
+    });
+    const hairSet = getPremiumPbrTextureSet(THREE, "hair_stylized", {
+      qualityProfile,
+      repeatX: 3,
+      repeatY: 3
+    });
 
-    gB.fillStyle = "#808080";
-    gB.fillRect(0, 0, fSize, fSize);
-    gR.fillStyle = "#c8c8c8";
-    gR.fillRect(0, 0, fSize, fSize);
-
-    for (let y = 0; y < fSize; y += 4) {
-      for (let x = 0; x < fSize; x += 4) {
-        const checker = ((x >> 2) + (y >> 2)) & 1;
-        const hash = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
-        const n = (hash - Math.floor(hash)) * 18;
-        const bVal = Math.round((checker ? 148 : 112) + n - 9);
-        const rVal = Math.round((checker ? 212 : 184) + n - 9);
-        gB.fillStyle = `rgb(${bVal},${bVal},${bVal})`;
-        gB.fillRect(x, y, 4, 4);
-        gR.fillStyle = `rgb(${rVal},${rVal},${rVal})`;
-        gR.fillRect(x, y, 4, 4);
-      }
-    }
-
-    const fabricBumpMap = new THREE.CanvasTexture(cBump);
-    const fabricRoughMap = new THREE.CanvasTexture(cRough);
-    for (const tex of [fabricBumpMap, fabricRoughMap]) {
-      if (THREE.RepeatWrapping !== undefined) {
-        tex.wrapS = THREE.RepeatWrapping;
-        tex.wrapT = THREE.RepeatWrapping;
-      }
-      tex.repeat?.set?.(5, 5);
-      tex.needsUpdate = true;
-    }
-
-    // 2. Stylized Iris Radial Depth Map (128x128)
-    const iSize = 128;
+    // Stylized Layered Iris Radial Depth Map (256x256 with limbal ring + warm radial fibers!)
+    const iSize = 256;
     const cIris = document.createElement("canvas");
     cIris.width = cIris.height = iSize;
     const gI = cIris.getContext("2d");
     const cx = iSize * 0.5;
-    const grad = gI.createRadialGradient(cx, cx, 8, cx, cx, cx);
-    grad.addColorStop(0.0, "#090a0f");
-    grad.addColorStop(0.36, "#111827");
-    grad.addColorStop(0.68, "#1e293b");
-    grad.addColorStop(0.88, "#334155");
-    grad.addColorStop(1.0, "#090a0f");
+    const grad = gI.createRadialGradient(cx, cx, 14, cx, cx, cx);
+    grad.addColorStop(0.0, "#05070c");
+    grad.addColorStop(0.32, "#0d1320");
+    grad.addColorStop(0.56, "#1f2e47");
+    grad.addColorStop(0.80, "#385073");
+    grad.addColorStop(0.92, "#151e2e");
+    grad.addColorStop(1.0, "#090d16");
     gI.fillStyle = grad;
     gI.fillRect(0, 0, iSize, iSize);
+
+    // Subtle radial iris fibers for animated-film eye liveliness
+    gI.strokeStyle = "rgba(148, 197, 255, 0.16)";
+    gI.lineWidth = 2;
+    for (let k = 0; k < 28; k++) {
+      const a = (k / 28) * Math.PI * 2;
+      gI.beginPath();
+      gI.moveTo(cx + Math.cos(a) * 44, cx + Math.sin(a) * 44);
+      gI.lineTo(cx + Math.cos(a) * 108, cx + Math.sin(a) * 108);
+      gI.stroke();
+    }
+
     const irisMap = new THREE.CanvasTexture(cIris);
     if ("colorSpace" in irisMap && THREE.SRGBColorSpace) {
       irisMap.colorSpace = THREE.SRGBColorSpace;
     }
     irisMap.needsUpdate = true;
 
-    return { fabricBumpMap, fabricRoughMap, irisMap };
+    return {
+      fabricNormalMap: cottonSet?.normalMap || null,
+      fabricBumpMap: cottonSet?.normalMap || null,
+      fabricRoughMap: cottonSet?.roughnessMap || null,
+      twillNormalMap: twillSet?.normalMap || null,
+      twillRoughMap: twillSet?.roughnessMap || null,
+      hairNormalMap: hairSet?.normalMap || null,
+      hairRoughMap: hairSet?.roughnessMap || null,
+      irisMap
+    };
   } catch {
     return null;
   }
@@ -199,10 +385,11 @@ export function createCharacterPbrTextures(THREE) {
 
 /**
  * Upgrades a 25-bone SkinnedHumanoidRig's materials to studio MeshPhysicalMaterial PBR:
- * - Warm velvety skin sheen + matched seamless eyelids (eliminates harsh lower-lid shadow!)
- * - Glossy wet clearcoat sclera & deep specular iris
- * - Satin rim-catching hair
- * - Tactile woven cotton hoodie & pants vs sleek rubber sneakers
+ * - Warm velvety skin sheen on BOTH `skinMat` (neck/ears/hands) AND `headSkinMat` (preserving facial texture!)
+ * - Seamless matched eyelids (eliminates harsh lower-lid shadow!)
+ * - Glossy wet clearcoat sclera & deep specular layered iris
+ * - Satin Sobel-strand rim-catching hair
+ * - Tactile Sobel normal-mapped woven cotton hoodie & twill pants vs sculpted sneakers
  * Preserves ALL `rig.materials.*` references so Character Consistency Lock continues working!
  */
 export function upgradeRigToCinematicPBR(THREE, rig, textures = null) {
@@ -227,116 +414,137 @@ export function upgradeRigToCinematicPBR(THREE, rig, textures = null) {
   };
 
   const m = rig.materials;
-  const skinColor = m.skinMat?.color?.clone ? m.skinMat.color.clone() : 0xf0bc92;
+  const skinColor = m.skinMat?.color?.clone ? m.skinMat.color.clone() : 0xeeb88c;
   const hoodieColor = m.hoodieMat?.color?.clone ? m.hoodieMat.color.clone() : 0x14b8a6;
   const hoodieDarkColor = m.hoodieDarkMat?.color?.clone ? m.hoodieDarkMat.color.clone() : 0x0f766e;
   const pantsColor = m.pantsMat?.color?.clone ? m.pantsMat.color.clone() : 0x1e293b;
   const shoeColor = m.shoeMat?.color?.clone ? m.shoeMat.color.clone() : 0xf8fafc;
   const hairColor = m.hairMat?.color?.clone ? m.hairMat.color.clone() : 0x18181b;
 
-  const newSkin = new MatCtor({
+  const sharedSkinProps = {
     color: skinColor,
-    roughness: 0.48,
-    metalness: 0.01,
-    envMapIntensity: 0.68,
+    roughness: 0.72,
+    metalness: 0.0,
+    envMapIntensity: 0.28,
     ...(usePhysical
-      ? { sheen: 0.28, sheenColor: new THREE.Color(0xffbfa0), sheenRoughness: 0.72, clearcoat: 0.04, clearcoatRoughness: 0.65 }
+      ? { sheen: 0.08, sheenColor: new THREE.Color(0xd98a64), sheenRoughness: 0.86, clearcoat: 0.0 }
       : {})
-  });
-  m.skinMat = swapMaterial(m.skinMat, newSkin);
+  };
+  const oldSkin = m.skinMat;
+  const oldHeadSkin = m.headSkinMat;
+  const newSkin = new MatCtor(sharedSkinProps);
+  m.skinMat = swapMaterial(oldSkin, newSkin);
+
+  if (oldHeadSkin && oldHeadSkin !== oldSkin) {
+    const newHeadSkin = new MatCtor({
+      ...sharedSkinProps,
+      map: oldHeadSkin.map || null,
+      roughness: 0.58
+    });
+    m.headSkinMat = swapMaterial(oldHeadSkin, newHeadSkin);
+  } else {
+    m.headSkinMat = m.skinMat;
+  }
 
   // Seamless skin-matched eyelids with calibrated warm skin fill so lower-lid smile cushions blend smoothly!
   if (m.eyelidMat) {
     const newEyelid = new MatCtor({
       color: skinColor,
       emissive: skinColor,
-      emissiveIntensity: 0.26,
-      roughness: 0.54,
+      emissiveIntensity: 0.22,
+      roughness: 0.58,
       metalness: 0.0,
-      envMapIntensity: 0.50,
+      envMapIntensity: 0.48,
       ...(usePhysical
-        ? { sheen: 0.24, sheenColor: new THREE.Color(0xffd6be), sheenRoughness: 0.78 }
+        ? { sheen: 0.26, sheenColor: new THREE.Color(0xffd6be), sheenRoughness: 0.78 }
         : {})
     });
     m.eyelidMat = swapMaterial(m.eyelidMat, newEyelid);
   }
 
+  const normalScaleCloth = THREE.Vector2 ? new THREE.Vector2(0.55, 0.55) : undefined;
+  const normalScaleTwill = THREE.Vector2 ? new THREE.Vector2(0.65, 0.65) : undefined;
+  const normalScaleHair = THREE.Vector2 ? new THREE.Vector2(0.45, 0.45) : undefined;
+
   const newHoodie = new MatCtor({
     color: hoodieColor,
-    roughness: 0.74,
-    metalness: 0.02,
-    bumpMap: textures?.fabricBumpMap || null,
-    bumpScale: 0.008,
+    roughness: 0.80,
+    metalness: 0.01,
+    normalMap: textures?.fabricNormalMap || null,
+    ...(normalScaleCloth ? { normalScale: normalScaleCloth } : {}),
     roughnessMap: textures?.fabricRoughMap || null,
-    envMapIntensity: 0.65,
+    envMapIntensity: 0.56,
     ...(usePhysical
-      ? { sheen: 0.58, sheenColor: new THREE.Color(0xccfbf1), sheenRoughness: 0.82 }
+      ? { sheen: 0.52, sheenColor: new THREE.Color(0xd8faf4), sheenRoughness: 0.86 }
       : {})
   });
   m.hoodieMat = swapMaterial(m.hoodieMat, newHoodie);
 
   const newHoodieDark = new MatCtor({
     color: hoodieDarkColor,
-    roughness: 0.78,
-    metalness: 0.02,
-    bumpMap: textures?.fabricBumpMap || null,
-    bumpScale: 0.009,
+    roughness: 0.84,
+    metalness: 0.01,
+    normalMap: textures?.fabricNormalMap || null,
+    ...(normalScaleCloth ? { normalScale: normalScaleCloth } : {}),
     roughnessMap: textures?.fabricRoughMap || null,
-    envMapIntensity: 0.60,
+    envMapIntensity: 0.52,
     ...(usePhysical
-      ? { sheen: 0.48, sheenColor: new THREE.Color(0x99f6e4), sheenRoughness: 0.85 }
+      ? { sheen: 0.42, sheenColor: new THREE.Color(0x99f6e4), sheenRoughness: 0.88 }
       : {})
   });
   m.hoodieDarkMat = swapMaterial(m.hoodieDarkMat, newHoodieDark);
 
   const newPants = new MatCtor({
     color: pantsColor,
-    roughness: 0.82,
-    metalness: 0.02,
-    bumpMap: textures?.fabricBumpMap || null,
-    bumpScale: 0.010,
-    roughnessMap: textures?.fabricRoughMap || null,
-    envMapIntensity: 0.55,
+    roughness: 0.86,
+    metalness: 0.01,
+    normalMap: textures?.twillNormalMap || textures?.fabricNormalMap || null,
+    ...(normalScaleTwill ? { normalScale: normalScaleTwill } : {}),
+    roughnessMap: textures?.twillRoughMap || textures?.fabricRoughMap || null,
+    envMapIntensity: 0.48,
     ...(usePhysical
-      ? { sheen: 0.42, sheenColor: new THREE.Color(0x64748b), sheenRoughness: 0.88 }
+      ? { sheen: 0.36, sheenColor: new THREE.Color(0x64748b), sheenRoughness: 0.90 }
       : {})
   });
   m.pantsMat = swapMaterial(m.pantsMat, newPants);
 
   const newShoe = new MatCtor({
     color: shoeColor,
-    roughness: 0.34,
-    metalness: 0.04,
-    envMapIntensity: 0.95,
-    ...(usePhysical ? { clearcoat: 0.24, clearcoatRoughness: 0.28 } : {})
+    roughness: 0.42,
+    metalness: 0.03,
+    envMapIntensity: 0.82,
+    ...(usePhysical ? { clearcoat: 0.16, clearcoatRoughness: 0.36 } : {})
   });
   m.shoeMat = swapMaterial(m.shoeMat, newShoe);
 
   const newHair = new MatCtor({
     color: hairColor,
-    roughness: 0.36,
-    metalness: 0.05,
-    envMapIntensity: 0.92,
+    roughness: 0.46,
+    metalness: 0.06,
+    normalMap: textures?.hairNormalMap || null,
+    ...(normalScaleHair ? { normalScale: normalScaleHair } : {}),
+    roughnessMap: textures?.hairRoughMap || null,
+    envMapIntensity: 0.82,
     ...(usePhysical
-      ? { sheen: 0.52, sheenColor: new THREE.Color(0x94a3b8), sheenRoughness: 0.52, clearcoat: 0.18, clearcoatRoughness: 0.38 }
+      ? { sheen: 0.46, sheenColor: new THREE.Color(0x94a3b8), sheenRoughness: 0.56, clearcoat: 0.12, clearcoatRoughness: 0.42 }
       : {})
   });
   m.hairMat = swapMaterial(m.hairMat, newHair);
 
-  // Upgrade eyes to glossy wet cornea + sculpted physical iris!
+  // Upgrade eyes to glossy wet cornea + sculpted physical layered iris!
   const glossySclera = new MatCtor({
     color: 0xffffff,
     roughness: 0.08,
     metalness: 0.0,
-    envMapIntensity: 1.35,
+    envMapIntensity: 1.30,
     ...(usePhysical ? { clearcoat: 1.0, clearcoatRoughness: 0.04 } : {})
   });
   const glossyIris = new MatCtor({
     color: 0xffffff,
     map: textures?.irisMap || null,
     roughness: 0.10,
-    metalness: 0.05,
-    envMapIntensity: 1.4,
+    metalness: 0.04,
+    envMapIntensity: 1.35,
     ...(usePhysical ? { clearcoat: 1.0, clearcoatRoughness: 0.03 } : {})
   });
 
@@ -346,7 +554,16 @@ export function upgradeRigToCinematicPBR(THREE, rig, textures = null) {
     const eyeGrp = irisMesh.parent;
     if (eyeGrp?.children) {
       for (const ch of eyeGrp.children) {
-        if (ch !== irisMesh && ch !== rig.leftEyelid && ch !== rig.rightEyelid && ch !== rig.leftLowerLid && ch !== rig.rightLowerLid && ch.isMesh) {
+        if (
+          ch !== irisMesh &&
+          ch !== rig.leftEyelid &&
+          ch !== rig.rightEyelid &&
+          ch !== rig.leftLowerLid &&
+          ch !== rig.rightLowerLid &&
+          ch.isMesh &&
+          !(ch.geometry?.type === "SphereGeometry" && ch.geometry?.parameters?.radius < 0.015) &&
+          !(ch.geometry?.type === "TorusGeometry")
+        ) {
           ch.material = glossySclera;
         }
       }
@@ -597,9 +814,17 @@ export class CinematicPostPipeline {
 
       this.renderer.setRenderTarget(this.rt);
       this.renderer.render(scene, camera);
+      const sceneDrawCalls = this.renderer.info?.render?.calls ?? 0;
+      const sceneTriangles = this.renderer.info?.render?.triangles ?? 0;
       this.renderer.setRenderTarget(null);
       this.renderer.render(this.postScene, this.postCamera);
-      return { postApplied: true, preset: this.preset.id, dofAmount: Number(this.postMat.uniforms.uDofAmount.value.toFixed(3)) };
+      return {
+        postApplied: true,
+        preset: this.preset.id,
+        dofAmount: Number(this.postMat.uniforms.uDofAmount.value.toFixed(3)),
+        sceneDrawCalls,
+        sceneTriangles
+      };
     } catch {
       this.renderer.setRenderTarget?.(null);
       this.renderer.render(scene, camera);

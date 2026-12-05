@@ -10,6 +10,73 @@
 const STORAGE_KEY = "maouedu_creative_feedback_memory_v1";
 
 /**
+ * Curated, reviewed interaction & composition exemplars (grips, tools, agricultural & construction actions,
+ * physical consequences, camera framing, and PBR material pairings) used for retrieval-augmented planning.
+ */
+export const CURATED_APPROVED_INTERACTION_EXEMPLARS = Object.freeze([
+  {
+    id: "ex_rice_soil_ph",
+    category: "rice_field",
+    actionType: "rice_check_soil_ph",
+    tool: "soil_ph_meter",
+    gripProfile: "probe_precision",
+    physicalResult: "Stainless probe enters wet mud surface and LCD readout updates to measured soil pH.",
+    cameraComposition: "hand_tool_closeup (unobstructed front-3/4 azimuth +0.32, shifted left of Maou presenter)",
+    materialPairing: "matte dry clay bund (0.90) vs glossy dark wet mud (0.26) vs stainless steel probe (0.24)"
+  },
+  {
+    id: "ex_rice_dolomite_spread",
+    category: "rice_field",
+    actionType: "rice_spread_dolomite",
+    tool: "dolomite_scoop",
+    gripProfile: "scoop_cup",
+    physicalResult: "Tilted scoop releases white dolomite mineral particles that coat and neutralize acidic soil patch.",
+    cameraComposition: "side_interaction (clear silhouette of tilting wrist, falling lime particles & soil patch)",
+    materialPairing: "galvanized scoop (0.24/0.86m) + powdery white dolomite (0.92) + loam soil"
+  },
+  {
+    id: "ex_rice_sluice_irrigation",
+    category: "rice_field",
+    actionType: "rice_manage_irrigation",
+    tool: "sluice_gate_handle",
+    gripProfile: "handle_loop",
+    physicalResult: "Hooked fingers lift iron gate handle vertically, raising sluice board and surging canal water into paddy.",
+    cameraComposition: "hand_tool_closeup (front-left azimuth -0.34 facing right canal gate cleanly)",
+    materialPairing: "weathered cedar gate plank (0.78) + forged iron handle (0.40/0.78m) + clearcoat reflective water (0.06)"
+  },
+  {
+    id: "ex_rice_natural_pest_spray",
+    category: "rice_field",
+    actionType: "rice_natural_pest_control",
+    tool: "pest_sprayer",
+    gripProfile: "trigger_spray",
+    physicalResult: "Index finger pulls spray trigger emitting organic botanical mist; wereng pest cluster clears & ladybugs arrive.",
+    cameraComposition: "hand_tool_closeup (hero clump placed beside bund edge with foreground stalks cleared)",
+    materialPairing: "translucent emerald sprayer bottle + botanical mist + varied multi-tiller arched rice leaves"
+  },
+  {
+    id: "ex_rice_seedling_plant",
+    category: "rice_field",
+    actionType: "rice_plant_seedlings",
+    tool: "rice_seedling_bundle",
+    gripProfile: "seedling_pinch",
+    physicalResult: "Pinch-gripped seedlings pushed into mud, explicitly released as fingers open, remaining planted upright.",
+    cameraComposition: "hand_tool_closeup (low squat angle showing finger pinch, roots entering mud, and release)",
+    materialPairing: "bright young emerald shoots + dark mud root crown + wet furrow puddle reflections"
+  },
+  {
+    id: "ex_koi_twohand_shovel_dig",
+    category: "koi_pond",
+    actionType: "dig_pond_basin",
+    tool: "shovel",
+    gripProfile: "cylinder_power",
+    physicalResult: "Both palms wrap hardwood shaft aligned along handle axis; blade deepens earth cutaway pit and grows soil mound.",
+    cameraComposition: "side_inspection (cutaway cross-section visible alongside character stance)",
+    materialPairing: "hardwood shaft (0.62) + forged steel spade (0.36/0.78m) + stratified cutaway soil (0.94)"
+  }
+]);
+
+/**
  * Honest, factual audit of MaouEdu's AI learning & training capabilities.
  * Zero fake fine-tuning claims.
  */
@@ -226,9 +293,18 @@ export class CreativeFeedbackMemory {
   /**
    * Exports human-approved, QC-passing creative records as clean copyright-safe SFT JSONL
    * ready for real external supervised fine-tuning (Gemini Tuning / Vertex AI / Kaggle LoRA SFT).
+   * Enforces optional minimum approved dataset threshold (PART 11).
    */
-  exportApprovedTrainingJsonl() {
+  exportApprovedTrainingJsonl({ minExamplesRequired = 1 } = {}) {
     const approvedRecords = this.records.filter((r) => r.approval?.approved && r.qc?.passed);
+    if (approvedRecords.length < minExamplesRequired) {
+      return {
+        exported: false,
+        reason: `insufficient_approved_examples (${approvedRecords.length} < ${minExamplesRequired})`,
+        recordCount: approvedRecords.length,
+        jsonl: ""
+      };
+    }
     const lines = approvedRecords.map((r) =>
       JSON.stringify({
         messages: [
@@ -263,6 +339,7 @@ export class CreativeFeedbackMemory {
       })
     );
     return {
+      exported: true,
       recordCount: lines.length,
       jsonl: lines.join("\n")
     };

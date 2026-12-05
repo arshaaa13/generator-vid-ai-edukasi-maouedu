@@ -1,7 +1,9 @@
 import { CHARACTER_BIBLE } from "../lib/maou-engine.js";
 import { getStyleAnchorsStatus } from "../lib/video-ai/mappa-asset-generator.js";
 import { isVeoHeroEnabled } from "../lib/video-ai/veo-hero-adapter.js";
-import { getTrainedVoiceProfile } from "../lib/voice-ai/gemini-tts-engine.js";
+import { getGeminiEngineCacheSize, getTrainedVoiceProfile } from "../lib/voice-ai/gemini-tts-engine.js";
+import { getProductionVoiceStatus } from "../lib/voice-ai/production-voice-lock.js";
+import { getTtsOrchestratorStats } from "../lib/voice-ai/tts-orchestrator.js";
 import { getBuiltinGeminiCatalog } from "../lib/video-ai/gemini-models.js";
 import {
   computeQuotaSnapshot,
@@ -26,9 +28,13 @@ export async function GET() {
     const hasSumopodEnvKey = collectSumopodKeys().length > 0;
     return Response.json({
       elevenlabsVoiceId: process.env.ELEVENLABS_VOICE_ID || CHARACTER_BIBLE.defaultVoiceId,
-      defaultVoiceProvider: CHARACTER_BIBLE.defaultVoiceProvider || "gemini_free",
-      defaultFreePreset: CHARACTER_BIBLE.defaultFreePreset || "maou_overlord",
+      defaultVoiceProvider: "gemini_free",
+      defaultFreePreset: "maou_overlord",
       trainedVoiceProfile: getTrainedVoiceProfile(),
+      productionVoiceStatus: getProductionVoiceStatus({
+        hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
+        memoryCacheCount: getTtsOrchestratorStats().cacheSize + getGeminiEngineCacheSize()
+      }),
       geminiCatalog: getBuiltinGeminiCatalog(),
       hasElevenlabsEnvKey: Boolean(process.env.ELEVENLABS_API_KEY),
       hasGeminiEnvKey: Boolean(process.env.GEMINI_API_KEY),

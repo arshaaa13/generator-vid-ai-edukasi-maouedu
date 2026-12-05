@@ -33,7 +33,7 @@ import {
   getHandGripSpec
 } from "./animation-core/prop-calibration.js";
 import { resetHumanoidSkeletonToRestPose } from "./animation-core/humanoid-skeleton.js";
-import { createSkinnedHumanoidRig } from "./animation-core/humanoid-skinned-mesh.js";
+import { createSkinnedHumanoidRig, validateSkinnedRigContract } from "./animation-core/humanoid-skinned-mesh.js";
 import { createExternalHumanoidAdapter } from "./animation-core/humanoid-retarget-adapter.js";
 import { evaluateHumanoidClip } from "./animation-core/humanoid-motion-library.js";
 import {
@@ -62,10 +62,18 @@ import {
   RENDER_QUALITY_PRESETS,
   probeExperimentalWebGPU,
   createCinematicStudioEnvMap,
+  buildAtmosphericSkyDome,
   createCharacterPbrTextures,
   upgradeRigToCinematicPBR,
   CinematicPostPipeline
 } from "./animation-core/cinematic-rendering-engine.js";
+import {
+  resolveQualityExecutionProfile,
+  resolveSceneLightingPlan,
+  validateSceneStyleConsistency
+} from "./animation-core/art-direction-system.js";
+import { getMaterialSystemStats } from "./animation-core/premium-pbr-material-system.js";
+import { planVisualAssetIntelligence } from "./animation-core/visual-asset-intelligence.js";
 import {
   evaluateSecondaryMotionState,
   applyRigSecondaryMotion,
@@ -80,6 +88,12 @@ import { buildCreativeWorldFromSpec } from "./animation-core/procedural-world-bu
 import { evaluateNaturalActionFrame } from "./animation-core/natural-action-director.js";
 import { updateProgressiveConstructionState } from "./animation-core/construction-sequence-engine.js";
 import { updateLivingEnvironmentBehavior } from "./animation-core/environment-behavior-engine.js";
+import {
+  solveFullBodyReachAndGripIK,
+  solveAndAttachToolGeometry,
+  measureGeometricContactDiagnostics
+} from "./animation-core/hand-object-contact-engine.js";
+import { buildBotanicalRiceFieldWorld } from "./animation-core/rice-field-world-builder.js";
 
 const DRACO_DECODER_CDN_PATH =
   "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/gltf/";
@@ -814,6 +828,11 @@ function applyCharacterAppearanceToRig(rig, appearance = null) {
   if (appearance.hoodieTrimColor && m.hoodieDarkMat?.color) m.hoodieDarkMat.color.set(appearance.hoodieTrimColor);
   if (appearance.pantsColor && m.pantsMat?.color) m.pantsMat.color.set(appearance.pantsColor);
   if (appearance.skinColor && m.skinMat?.color) m.skinMat.color.set(appearance.skinColor);
+  if (appearance.skinColor && m.headSkinMat?.color) m.headSkinMat.color.set(appearance.skinColor);
+  if (appearance.skinColor && m.eyelidMat?.color) {
+    m.eyelidMat.color.set(appearance.skinColor);
+    m.eyelidMat.emissive?.set?.(appearance.skinColor);
+  }
   if (appearance.hairColor && m.hairMat?.color) m.hairMat.color.set(appearance.hairColor);
   if (appearance.shoeColor && m.shoeMat?.color) m.shoeMat.color.set(appearance.shoeColor);
   if (appearance.shoeSoleColor && m.shoeSoleMat?.color) m.shoeSoleMat.color.set(appearance.shoeSoleColor);
@@ -2074,14 +2093,19 @@ export class Maou3DStage {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.16;
     this.renderQualityPreset = "cinematic";
+    this.executionQualityProfile = "production";
+    this.qualityFallbackEvents = [];
+    this.activeLightingPlanId = "studio_lab";
+    this.envMapCache = new Map();
     this.webgpuProbe = probeExperimentalWebGPU();
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0xfff7ed);
 
-    // Phase 3: High-contrast Cinematic Studio Softbox PMREM Environment Map
-    this.envMap = this.createStudioEnvMap();
+    // Phase 3 + Part 7: Scene-specific Procedural HDR PMREM Environment Map (cached per mood)
+    this.envMap = this.createStudioEnvMap("studio_day");
     if (this.envMap) {
+      this.envMapCache.set("studio_day", this.envMap);
       this.scene.environment = this.envMap;
       if ("environmentIntensity" in this.scene) {
         this.scene.environmentIntensity = 0.92;
@@ -2169,9 +2193,13 @@ export class Maou3DStage {
     this.partnerWorker.root.position.set(0.52, 0.041, -0.34);
     this.scene.add(this.partnerWorker.root);
     this.characterRigs = [this.worker, this.partnerWorker];
-    this.charPbrTextures = createCharacterPbrTextures(THREE);
+    this.workerRigContract = validateSkinnedRigContract(this.worker);
+    this.charPbrTextures = createCharacterPbrTextures(THREE, this.executionQualityProfile);
     upgradeRigToCinematicPBR(THREE, this.worker, this.charPbrTextures);
     upgradeRigToCinematicPBR(THREE, this.partnerWorker, this.charPbrTextures);
+    this.lastWorldBuildMs = 0;
+    this.lastStyleValidation = null;
+    this.lastVisualAssetPlan = null;
     this.postPipeline = new CinematicPostPipeline(THREE, this.renderer, width, height, this.renderQualityPreset);
     this.envVfx = new DeterministicEnvironmentVFX(THREE, this.scene);
     this.externalAdapters = new Map();
@@ -2443,6 +2471,36 @@ export class Maou3DStage {
     return RENDER_QUALITY_PRESETS[chosen];
   }
 
+  /**
+   * Part 11 Execution Quality Profile selector (`preview` | `standard` | `production`).
+   * Production & Standard profiles NEVER silently fall back to Preview; any unavoidable downgrade is recorded.
+   */
+  setExecutionQualityProfile(profileId = "production") {
+    const resolved = resolveQualityExecutionProfile(profileId);
+    const changed = this.executionQualityProfile !== resolved.id;
+    this.executionQualityProfile = resolved.id;
+    this.setRenderQualityPreset(resolved.id);
+    if (this.sunLight?.shadow) {
+      this.sunLight.shadow.radius = resolved.shadowRadius;
+    }
+    if (changed) {
+      this.activeKey = "";
+    }
+    return resolved;
+  }
+
+  getEnvironmentMapForMood(envMood = "studio_day") {
+    const key = String(envMood || "studio_day");
+    if (this.envMapCache?.has(key)) {
+      return this.envMapCache.get(key);
+    }
+    const built = createCinematicStudioEnvMap(THREE, this.renderer, key);
+    if (built && this.envMapCache) {
+      this.envMapCache.set(key, built);
+    }
+    return built || this.envMap;
+  }
+
   resize(width, height) {
     const w = Math.max(1, Math.round(Number(width) || 540));
     const h = Math.max(1, Math.round(Number(height) || 960));
@@ -2456,8 +2514,8 @@ export class Maou3DStage {
     this.camera.updateProjectionMatrix?.();
   }
 
-  createStudioEnvMap() {
-    return createCinematicStudioEnvMap(THREE, this.renderer);
+  createStudioEnvMap(envMood = "studio_day") {
+    return createCinematicStudioEnvMap(THREE, this.renderer, envMood);
   }
 
   /**
@@ -3023,6 +3081,9 @@ export class Maou3DStage {
 
   applySkyLighting(skyMode = "day") {
     this.lastSkyMode = skyMode || "day";
+    if (this.envMap && this.scene.environment !== this.envMap) {
+      this.scene.environment = this.envMap;
+    }
     if ("environmentIntensity" in this.scene) {
       this.scene.environmentIntensity =
         skyMode === "night" ? 0.45 : skyMode === "heat_alert" ? 0.65 : 0.85;
@@ -3096,52 +3157,131 @@ export class Maou3DStage {
     const hero = visual.heroObject || "custom_stage";
     const s3d = visual.stage3d || {};
 
-    // 0. CREATIVE WORLD INTELLIGENCE & PROCEDURAL 3D WORLD BUILDER (Post-Phase-6 Additive Path!)
-    if (hero === "creative_world" || s3d.creativeSpec || scene?.creativeSpec) {
+    // 0. CREATIVE WORLD INTELLIGENCE & PROCEDURAL 3D WORLD BUILDER (Production Path incl. upgraded rice_fish!)
+    if (hero === "creative_world" || hero === "rice_fish" || s3d.creativeSpec || scene?.creativeSpec) {
+      const buildStartMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const qualityId = String(s3d.qualityProfile || scene?.qualityProfile || this.executionQualityProfile || "production").toLowerCase();
+      const qualityCfg = resolveQualityExecutionProfile(qualityId);
       const spec =
         scene?.creativeSpec ||
         s3d.creativeSpec ||
-        planCreativeSceneSpecification(cleanTopic || scene?.narration || "", {
-          artDirection: s3d.artDirection || null,
-          forceConstructionSequence: Boolean(s3d.progressiveConstruction)
-        });
-      const mood = spec?.lighting?.mood || "day_garden";
-      const darkMood = mood === "aquarium_glow" || mood === "geothermal_glow" || mood === "space_station" || mood === "studio_lab" || mood === "industrial_warm";
-      // Use clean studio day lighting base (never spawn outdoor stars indoors or crush dark floors!)
+        planCreativeSceneSpecification(
+          hero === "rice_fish"
+            ? (cleanTopic || "Sawah padi irigasi minapadi") + " sawah padi"
+            : cleanTopic || scene?.narration || "",
+          {
+            artDirection: s3d.artDirection || null,
+            forceConstructionSequence: Boolean(s3d.progressiveConstruction),
+            qualityProfile: qualityCfg.id
+          }
+        );
+
+      const envCategory = spec?.concept?.environmentCategory || "koi_pond";
+      const lightingPlan =
+        spec?.lighting?.plan || spec?.lightingPlan || resolveSceneLightingPlan(spec?.lighting?.mood || envCategory, envCategory);
+      this.activeLightingPlanId = lightingPlan.id;
+
+      // Apply calibrated 5-point scene-specific lighting plan (key sun + hemi bounce + cool fill + rim + practical accent!)
       this.applySkyLighting("day");
-      const ad = spec?.artDirection || {};
-      if (!darkMood && ad.skyTop) {
-        this.scene.background = new THREE.Color(ad.skyTop);
-        this.scene.fog = new THREE.FogExp2(ad.fogColor || ad.skyHorizon || ad.skyTop, ad.fogDensity || 0.011);
-      } else if (mood === "geothermal_glow") {
-        this.scene.background = new THREE.Color(0x1b2236);
-        this.scene.fog = new THREE.FogExp2(0x1f293d, 0.014);
-      } else if (mood === "aquarium_glow") {
-        this.scene.background = new THREE.Color(0x162b47);
-        this.scene.fog = new THREE.FogExp2(0x193252, 0.012);
-      } else if (mood === "studio_lab" || mood === "industrial_warm") {
-        this.scene.background = new THREE.Color(0x283548);
-        this.scene.fog = new THREE.FogExp2(0x283548, 0.011);
+      this.scene.background = new THREE.Color(lightingPlan.skyMid || lightingPlan.fogColor || 0x9bd3f7);
+      this.scene.fog = new THREE.FogExp2(lightingPlan.fogColor || 0xdceefa, lightingPlan.fogDensity || 0.011);
+
+      const moodEnvMap = this.getEnvironmentMapForMood(lightingPlan.envMood || "day_garden");
+      if (moodEnvMap) {
+        this.scene.environment = moodEnvMap;
+        if ("environmentIntensity" in this.scene) {
+          this.scene.environmentIntensity = lightingPlan.envIntensity ?? 0.92;
+        }
       }
       if (this.sunLight) {
-        this.sunLight.color.setHex(ad.sunColor || 0xfff8e7);
-        this.sunLight.intensity = darkMood ? 1.85 : (ad.sunIntensity || 1.75);
+        this.sunLight.color.setHex(lightingPlan.sunColor ?? 0xfff8e6);
+        this.sunLight.intensity = lightingPlan.sunIntensity ?? 1.82;
+        if (Array.isArray(lightingPlan.sunPos) && lightingPlan.sunPos.length === 3) {
+          this.sunLight.position.set(lightingPlan.sunPos[0], lightingPlan.sunPos[1], lightingPlan.sunPos[2]);
+        }
+        if (this.sunLight.shadow) {
+          this.sunLight.shadow.radius = qualityCfg.shadowRadius;
+        }
       }
       if (this.hemiLight) {
-        this.hemiLight.intensity = darkMood ? 1.48 : (ad.hemiIntensity || 1.05);
+        this.hemiLight.color?.setHex?.(lightingPlan.hemiSky ?? 0xd8effc);
+        this.hemiLight.groundColor?.setHex?.(lightingPlan.hemiGround ?? 0x5d5747);
+        this.hemiLight.intensity = lightingPlan.hemiIntensity ?? 1.06;
       }
       if (this.fillLight) {
-        this.fillLight.intensity = darkMood ? 1.05 : 0.65;
+        this.fillLight.color?.setHex?.(lightingPlan.fillColor ?? 0xcce8ff);
+        this.fillLight.intensity = lightingPlan.fillIntensity ?? 0.66;
+        if (Array.isArray(lightingPlan.fillPos) && lightingPlan.fillPos.length === 3) {
+          this.fillLight.position.set(lightingPlan.fillPos[0], lightingPlan.fillPos[1], lightingPlan.fillPos[2]);
+        }
       }
       if (this.rimLight) {
-        this.rimLight.color.setHex(mood === "geothermal_glow" ? 0x22d3ee : (ad.rimColor || 0xf59e0b));
-        this.rimLight.intensity = darkMood ? 1.35 : (ad.rimIntensity || 0.80);
+        this.rimLight.color.setHex(lightingPlan.rimColor ?? 0xfbbf24);
+        this.rimLight.intensity = lightingPlan.rimIntensity ?? 0.78;
+        if (Array.isArray(lightingPlan.rimPos) && lightingPlan.rimPos.length === 3) {
+          this.rimLight.position.set(lightingPlan.rimPos[0], lightingPlan.rimPos[1], lightingPlan.rimPos[2]);
+        }
       }
-      this.worker.capingHat.visible = false;
+      if (this.renderer && Number.isFinite(lightingPlan.exposure)) {
+        this.renderer.toneMappingExposure = lightingPlan.exposure;
+      }
+      this.baseLightState = {
+        hemi: this.hemiLight ? this.hemiLight.intensity : 1.08,
+        sun: this.sunLight ? this.sunLight.intensity : 1.82,
+        fill: this.fillLight ? this.fillLight.intensity : 0.66,
+        rim: this.rimLight ? this.rimLight.intensity : 0.78,
+        env: "environmentIntensity" in this.scene ? this.scene.environmentIntensity : 0.92
+      };
+
+      // Stylized Atmospheric Sky Dome (replaces flat single-color background with warm-horizon animated-film sky!)
+      if (qualityCfg.enableSkyDome) {
+        const skyDome = buildAtmosphericSkyDome(THREE, lightingPlan);
+        if (skyDome) {
+          this.dioramaGroup.add(skyDome);
+          this.dioramaParts.skyDome = skyDome;
+        }
+      }
+
+      // Localized Practical Accent Light (e.g., garden lantern, treehouse warm lantern, observatory core glow!)
+      if (lightingPlan.practicalAccent && typeof THREE.PointLight === "function") {
+        const pa = lightingPlan.practicalAccent;
+        const pLight = new THREE.PointLight(pa.color ?? 0xfbbf24, pa.intensity ?? 0.85, pa.distance ?? 4.5, 1.5);
+        if (Array.isArray(pa.pos) && pa.pos.length === 3) {
+          pLight.position.set(pa.pos[0], pa.pos[1], pa.pos[2]);
+        }
+        this.dioramaGroup.add(pLight);
+        this.dioramaParts.practicalLight = pLight;
+      }
+
+      this.worker.capingHat.visible = envCategory === "rice_field";
       this.worker.chefHat.visible = false;
-      this.creativeWorld = buildCreativeWorldFromSpec(THREE, spec);
+      this.lastVisualAssetPlan =
+        spec?.visualAssetPlan ||
+        planVisualAssetIntelligence(spec, {
+          qualityProfile: qualityCfg.id,
+          artDirectionId: spec?.artDirection?.id || "premium_stylized_3d"
+        });
+      this.creativeWorld = buildCreativeWorldFromSpec(THREE, spec, {
+        qualityProfile: qualityCfg.id,
+        artDirectionId: spec?.artDirection?.id || "premium_stylized_3d"
+      });
       this.dioramaGroup.add(this.creativeWorld.root);
       this.dioramaParts.focusTarget = this.creativeWorld.root;
+      if (this.creativeWorld.riceField) {
+        this.dioramaParts.stalks = (this.creativeWorld.riceField.riceClumps || []).map((cl) => ({
+          mesh: cl.group,
+          seed: cl.seed || 1
+        }));
+        this.dioramaParts.fishes = (this.creativeWorld.livingEntities || []).map((e) => ({
+          group: e.rig.root,
+          tail: e.rig.tailFinGroup,
+          seed: e.seed || 1
+        }));
+      }
+      this.lastStyleValidation = validateSceneStyleConsistency(this.creativeWorld.root, {
+        profileId: spec?.artDirection?.id || "premium_stylized_3d"
+      });
+      this.lastWorldBuildMs = Number(((typeof performance !== "undefined" ? performance.now() : Date.now()) - buildStartMs).toFixed(2));
       return;
     }
 
@@ -3571,46 +3711,25 @@ export class Maou3DStage {
       return;
     }
 
-    // E. CURATED SAWAH MINAPADI CORRIDOR (Exact ref_3.jpg!)
+    // E. UPGRADED PRODUCTION BOTANICAL RICE FIELD (Replaces legacy cylinder+capsule stalks!)
+    // Preserves backward-compatible dioramaParts.stalks & dioramaParts.fishes for all regression tests!
     if (hero === "rice_fish") {
-      const water = new THREE.Mesh(
-        new THREE.BoxGeometry(1.18, 0.22, 7.6),
-        new THREE.MeshPhysicalMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.65, roughness: 0.1 })
-      );
-      water.position.set(0, -0.22, -0.6);
-      this.dioramaGroup.add(water);
-
-      // Sloped concrete ditch sides framing central canal (ref_3.jpg!)
-      const edgeMat = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.85 });
-      [-0.6, 0.6].forEach((ex) => {
-        const ledge = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.35, 7.6), edgeMat);
-        ledge.position.set(ex, -0.14, -0.6);
-        this.dioramaGroup.add(ledge);
+      const riceSpec = planCreativeSceneSpecification(cleanTopic || scene?.narration || "Sawah padi irigasi minapadi", {
+        artDirection: "premium_stylized_3d"
       });
-
-      const stalks = [];
-      for (let i = 0; i < 40; i++) {
-        const side = i % 2 === 0 ? -1 : 1;
-        const sx = side * (0.78 + ((i * 19) % 8) * 0.16);
-        const sz = 2.0 - Math.floor(i / 2) * 0.34;
-        const rice = createGoldenRicePlant();
-        rice.position.set(sx, 0.02, sz);
-        rice.rotation.y = side * 0.3;
-        this.dioramaGroup.add(rice);
-        stalks.push({ mesh: rice, seed: i * 0.55 });
-      }
-      this.dioramaParts.stalks = stalks;
-
-      const fishes = [];
-      for (let i = 0; i < 10; i++) {
-        const f = createFishMesh("orange_fish", "#f97316");
-        f.group.scale.setScalar(0.5);
-        f.group.position.set((i % 2 === 0 ? -0.22 : 0.22), -0.15, 1.4 - i * 0.42);
-        f.group.rotation.y = Math.PI / 2;
-        this.dioramaGroup.add(f.group);
-        fishes.push({ ...f, seed: i * 1.1 });
-      }
-      this.dioramaParts.fishes = fishes;
+      const builtRice = buildBotanicalRiceFieldWorld(THREE, riceSpec);
+      this.creativeWorld = builtRice;
+      this.dioramaGroup.add(builtRice.root);
+      this.dioramaParts.focusTarget = builtRice.root;
+      this.dioramaParts.stalks = (builtRice.riceField?.riceClumps || []).map((cl) => ({
+        mesh: cl.group,
+        seed: cl.seed || 1
+      }));
+      this.dioramaParts.fishes = (builtRice.livingEntities || []).map((e) => ({
+        group: e.rig.root,
+        tail: e.rig.tailFinGroup,
+        seed: e.seed || 1
+      }));
       return;
     }
 
@@ -4554,11 +4673,13 @@ export class Maou3DStage {
     const hero = visual.heroObject || "custom_stage";
     const skyMode = visual.stage3d?.skyMode || "day";
     const creativeSpecInput = sceneData?.creativeSpec || visual.stage3d?.creativeSpec || null;
-    const isCreativeWorldMode = hero === "creative_world" || Boolean(creativeSpecInput);
+    const isCreativeWorldMode = hero === "creative_world" || Boolean(creativeSpecInput) || hero === "rice_fish";
     const creativeWorldId =
-      creativeSpecInput?.concept?.environmentCategory ||
-      visual.stage3d?.creativeWorldId ||
-      String(topicText || "world").trim().toLowerCase().slice(0, 48);
+      hero === "rice_fish"
+        ? "rice_field"
+        : creativeSpecInput?.concept?.environmentCategory ||
+          visual.stage3d?.creativeWorldId ||
+          String(topicText || "world").trim().toLowerCase().slice(0, 48);
     const worldKey = isCreativeWorldMode
       ? `creative::${creativeWorldId}::${creativeSpecInput?.artDirection?.id || visual.stage3d?.artDirection || "std"}`
       : hero === "custom_stage"
@@ -4647,10 +4768,17 @@ export class Maou3DStage {
       }
     });
 
-    // Enforce Character Consistency Lock materials on Ipul across all scenes
+    // Enforce Character Consistency Lock materials on Ipul across all scenes (including sculpted headSkinMat & eyelids!)
     if (this.worker?.materials && charLock?.appearance) {
       const app = charLock.appearance;
-      if (app.skinColor) this.worker.materials.skinMat.color.set(app.skinColor);
+      if (app.skinColor) {
+        this.worker.materials.skinMat.color.set(app.skinColor);
+        if (this.worker.materials.headSkinMat?.color) this.worker.materials.headSkinMat.color.set(app.skinColor);
+        if (this.worker.materials.eyelidMat?.color) {
+          this.worker.materials.eyelidMat.color.set(app.skinColor);
+          this.worker.materials.eyelidMat.emissive?.set?.(app.skinColor);
+        }
+      }
       if (app.hoodieColor) this.worker.materials.hoodieMat.color.set(app.hoodieColor);
       if (app.hoodieTrimColor) this.worker.materials.hoodieDarkMat.color.set(app.hoodieTrimColor);
       if (app.pantsColor) this.worker.materials.pantsMat.color.set(app.pantsColor);
@@ -5103,12 +5231,30 @@ export class Maou3DStage {
     const partnerRightHandWorldVec = new THREE.Vector3();
     let handoffOwner = "ipul_worker";
 
-    // Phase 1: Framerate-independent time-consistent animation state blending!
+    // Phase 1 + PART E: Shot-Aware Continuity & Framerate-Independent Animation State Blending!
     const frameDtSec = Number.isFinite(this._lastAnimTSec) ? tSec - this._lastAnimTSec : 0;
     this._lastAnimTSec = tSec;
     const isContinuousFrame = frameDtSec > 0 && frameDtSec <= 0.35;
+    const shotKey = `${sceneNum}::${creativeActionFrame?.actionType || activity}::${worldKey}`;
+    const isHardCut =
+      this._lastShotKey !== undefined &&
+      this._lastShotKey !== shotKey &&
+      sceneElapsedSec < 0.08;
+    const rawTransType = String(sceneData?.transition?.type || "").toLowerCase();
+    const shotTransitionType = isHardCut
+      ? rawTransType === "fade" || rawTransType === "cross_fade"
+        ? "cross_fade"
+        : rawTransType === "match" || rawTransType === "match_cut"
+          ? "match_cut"
+          : "intentional_hard_cut"
+      : "continuous_action_shot";
+    this._lastShotKey = shotKey;
+    if (isHardCut) {
+      wk._lastCanonicalPose = null;
+    }
+
     const stateTransitionKey = `${activity}:${motionState.stepId}:${action}:${phase}`;
-    if (stateTransitionKey !== this._lastAnimStateKey) {
+    if (stateTransitionKey !== this._lastAnimStateKey || isHardCut) {
       this._lastAnimStateKey = stateTransitionKey;
       this._stateBlendTimerSec = 0;
     } else if (isContinuousFrame) {
@@ -5116,15 +5262,17 @@ export class Maou3DStage {
     } else {
       this._stateBlendTimerSec = 1.0;
     }
-    const animBlendAlpha = isContinuousFrame
-      ? computeTimeConsistentBlendAlpha(frameDtSec, (this._stateBlendTimerSec || 0) < 0.28 ? 0.14 : 0.055)
-      : 1.0;
+    const animBlendAlpha =
+      isHardCut || !isContinuousFrame
+        ? 1.0
+        : computeTimeConsistentBlendAlpha(frameDtSec, (this._stateBlendTimerSec || 0) < 0.28 ? 0.14 : 0.055);
 
     let creativeHandToToolErrorM = 0;
+    let creativeFullBodyIkInfo = null;
 
     if (isCreativeWorldMode && this.creativeWorld && creativeActionFrame) {
       // ======================================================================
-      // POST-PHASE-6 NATURAL ACTION DIRECTOR + GROUNDED IK + TOOL ALIGNMENT
+      // POST-PHASE-6 + PART A/B/C: COORDINATED FULL-BODY REACH IK & GRIP SOLVER
       // ======================================================================
       wkPoseProfile = `creative_${creativeActionFrame.actionType}`;
       usedClavicleIk = creativeActionFrame.ikMode !== "none";
@@ -5139,7 +5287,7 @@ export class Maou3DStage {
       if (creativeActionFrame.isWalking) {
         const walkClip = evaluateHumanoidClip("walk", {
           tSec: creativeActionFrame.walkCyclePhase * 0.28,
-          stride: 0.72,
+          stride: 0.72 * Math.max(0.15, creativeActionFrame.walkBlend ?? 1.0),
           metrics: wkMetrics
         });
         applyCanonicalPoseToSkinnedRig(wk, walkClip, { blendAlpha: animBlendAlpha });
@@ -5157,45 +5305,61 @@ export class Maou3DStage {
       }
       wk.root.position.set(wkBaseX, wkBaseY, wkBaseZ);
 
-      if (creativeActionFrame.ikMode === "dual" && creativeActionFrame.leftHandWorld && creativeActionFrame.rightHandWorld) {
-        const dualIk = solveSkinnedDualArmIK(THREE, wk, {
-          leftTargetWorld: [
-            creativeActionFrame.leftHandWorld[0],
-            creativeActionFrame.leftHandWorld[1] + wkBaseY,
-            creativeActionFrame.leftHandWorld[2]
-          ],
-          rightTargetWorld: [
-            creativeActionFrame.rightHandWorld[0],
-            creativeActionFrame.rightHandWorld[1] + wkBaseY,
-            creativeActionFrame.rightHandWorld[2]
-          ],
+      // Compute live world coordinates of fixed world mechanism (e.g. sluice gate handle) without EVER moving it!
+      let liveFixedHandleWorld = creativeActionFrame.fixedMechanismAnchorWorld || null;
+      if (creativeActionFrame.activeTool === "sluice_gate_handle" && this.creativeWorld.riceField?.sluiceHandleAnchor) {
+        this.creativeWorld.root.updateMatrixWorld(true);
+        const hv = new THREE.Vector3();
+        this.creativeWorld.riceField.sluiceHandleAnchor.getWorldPosition(hv);
+        liveFixedHandleWorld = [hv.x, hv.y, hv.z];
+      }
+
+      if (creativeActionFrame.ikMode !== "none" && (creativeActionFrame.rightHandWorld || creativeActionFrame.leftHandWorld)) {
+        const rightTargetW =
+          creativeActionFrame.activeTool === "sluice_gate_handle" &&
+          (creativeActionFrame.attachmentState === "attached_single" || creativeActionFrame.dualHandState === "primary_hand_holding") &&
+          liveFixedHandleWorld
+            ? liveFixedHandleWorld
+            : creativeActionFrame.rightHandWorld
+              ? [
+                  creativeActionFrame.rightHandWorld[0],
+                  creativeActionFrame.rightHandWorld[1] + wkBaseY,
+                  creativeActionFrame.rightHandWorld[2]
+                ]
+              : null;
+        const leftTargetW = creativeActionFrame.leftHandWorld
+          ? [
+              creativeActionFrame.leftHandWorld[0],
+              creativeActionFrame.leftHandWorld[1] + wkBaseY,
+              creativeActionFrame.leftHandWorld[2]
+            ]
+          : null;
+
+        creativeFullBodyIkInfo = solveFullBodyReachAndGripIK(THREE, wk, {
+          toolName: creativeActionFrame.activeTool || "none",
+          ikMode: creativeActionFrame.ikMode,
+          rightPalmTargetWorld: rightTargetW,
+          leftPalmTargetWorld: leftTargetW,
+          desiredToolEuler: creativeActionFrame.toolRot || null,
+          fixedMechanismAxisWorld: creativeActionFrame.fixedMechanismAxisWorld || null,
+          dualHandState: creativeActionFrame.dualHandState || null,
+          attachmentState: creativeActionFrame.attachmentState || "attached_single",
           upperLen: UPPER_ARM_LEN,
           lowerLen: LOWER_ARM_LEN,
-          objectMassKg: 2.2,
-          leftWristEuler: [0, 0.16, -0.14],
-          rightWristEuler: [0, -0.16, 0.14],
-          clavicleFollow: 0.24,
-          ikBlendAlpha: isContinuousFrame && sceneElapsedSec < 0.18 ? Math.max(0.35, animBlendAlpha) : 1.0
+          walkableBoundsXZ: creativeActionFrame.walkableBoundsXZ || null,
+          floorY: wkBaseY,
+          allowRootStep: !creativeActionFrame.footPlanted,
+          footPlanted: Boolean(creativeActionFrame.footPlanted),
+          ikBlendAlpha: isHardCut ? 1.0 : (creativeActionFrame.ikBlendAlpha ?? 1.0),
+          objectMassKg: 2.2
         });
-        ikLeftReached = dualIk.left.reachedTarget;
-        ikRightReached = dualIk.right.reachedTarget;
-        ikReachedTarget = dualIk.bothReached || dualIk.right.reachedTarget;
-      } else if (creativeActionFrame.ikMode === "right" && creativeActionFrame.rightHandWorld) {
-        const ikR = solveSkinnedSingleArmIK(THREE, wk, {
-          side: "right",
-          targetWorld: [
-            creativeActionFrame.rightHandWorld[0],
-            creativeActionFrame.rightHandWorld[1] + wkBaseY,
-            creativeActionFrame.rightHandWorld[2]
-          ],
-          upperLen: UPPER_ARM_LEN,
-          lowerLen: LOWER_ARM_LEN,
-          wristEuler: [0.06, 0, 0],
-          clavicleFollow: 0.22,
-          ikBlendAlpha: isContinuousFrame && sceneElapsedSec < 0.18 ? Math.max(0.35, animBlendAlpha) : 1.0
-        });
-        ikRightReached = ikR.reachedTarget;
-        ikReachedTarget = ikR.reachedTarget;
+
+        // Preserve any grounded full-body root stance step inside walkable bounds!
+        wkBaseX = wk.root.position.x;
+        wkBaseZ = wk.root.position.z;
+        ikLeftReached = Boolean(creativeFullBodyIkInfo.left?.reachedTarget);
+        ikRightReached = Boolean(creativeFullBodyIkInfo.right?.reachedTarget);
+        ikReachedTarget = Boolean(creativeFullBodyIkInfo.bothReached || ikRightReached);
       }
       fingerCurlLeft = creativeActionFrame.fingerCurlLeft;
       fingerCurlRight = creativeActionFrame.fingerCurlRight;
@@ -5935,11 +6099,13 @@ export class Maou3DStage {
 
     wk.root.position.set(wkBaseX, wkBaseY, wkBaseZ + wkRecoilZ);
 
-    // Apply articulated finger grasp curl + thumb opposition
-    if (wk.rightFingers) wk.rightFingers.rotation.x = -0.15 + fingerCurlRight * 1.45;
-    if (wk.leftFingers) wk.leftFingers.rotation.x = -0.15 + fingerCurlLeft * 1.45;
-    if (wk.rightThumb) wk.rightThumb.rotation.z = 0.65 - fingerCurlRight * 0.48;
-    if (wk.leftThumb) wk.leftThumb.rotation.z = -0.65 + fingerCurlLeft * 0.48;
+    // Apply articulated finger grasp curl + thumb opposition (only when NOT overridden by dedicated multi-phalanx grip poses!)
+    if (!isCreativeWorldMode) {
+      if (wk.rightFingers) wk.rightFingers.rotation.x = -(0.12 + fingerCurlRight * 1.15);
+      if (wk.leftFingers) wk.leftFingers.rotation.x = -(0.12 + fingerCurlLeft * 1.15);
+      if (wk.rightThumb) wk.rightThumb.rotation.z = 0.45 - fingerCurlRight * 0.65;
+      if (wk.leftThumb) wk.leftThumb.rotation.z = -0.45 + fingerCurlLeft * 0.65;
+    }
 
     // Phase 1 + 2: Coordinated Dialogue Gaze Mode (target_object / hand_action / audience_camera) + Head-Local 3D Eye Tracking!
     if (actingFrame.gazeMode === "audience_camera" && !isInteractiveActivity) {
@@ -6041,44 +6207,131 @@ export class Maou3DStage {
       rightHandWorldVec.set(wkBaseX + 0.25, wkBaseY + 0.85, wkBaseZ + 0.25);
     }
 
-    // Align active Creative World handheld tool directly to solved hand world sockets (ZERO detachment!)
+    // GEOMETRY-AWARE HAND-OBJECT ATTACHMENT & HONEST RAW ACTION-SPECIFIC CONTACT DIAGNOSTICS!
+    let creativeContactDiagnostics = null;
     if (isCreativeWorldMode && this.creativeWorld?.tools && creativeActionFrame) {
       const toolsMap = this.creativeWorld.tools;
       const activeToolName = creativeActionFrame.activeTool || "none";
+      const attachState =
+        creativeActionFrame.attachmentState ||
+        (activeToolName === "none" ? "unheld" : creativeActionFrame.ikMode === "dual" ? "attached_dual" : "attached_single");
+      const dualState = creativeActionFrame.dualHandState || null;
+      const isVisibleTool = activeToolName !== "none" && attachState !== "unheld" && dualState !== "fully_unheld";
       for (const [tName, tMesh] of Object.entries(toolsMap)) {
-        tMesh.visible = tName === activeToolName;
+        tMesh.visible = tName === activeToolName && isVisibleTool;
       }
-      const activeMesh = toolsMap[activeToolName];
-      if (activeMesh && activeMesh.visible) {
-        if (creativeActionFrame.ikMode === "dual") {
-          const mx = (leftHandWorldVec.x + rightHandWorldVec.x) * 0.5;
-          const my = (leftHandWorldVec.y + rightHandWorldVec.y) * 0.5;
-          const mz = (leftHandWorldVec.z + rightHandWorldVec.z) * 0.5;
-          activeMesh.position.set(mx, my, mz);
-          if (activeToolName === "brick") {
-            activeMesh.rotation.set(0, wk.root.rotation.y + Math.PI * 0.5, 0);
-          } else {
-            const dx = rightHandWorldVec.x - leftHandWorldVec.x;
-            const dy = rightHandWorldVec.y - leftHandWorldVec.y;
-            const dz = rightHandWorldVec.z - leftHandWorldVec.z;
-            const len = Math.max(0.08, Math.hypot(dx, dy, dz));
-            activeMesh.rotation.set(Math.atan2(dz, Math.max(0.06, dy)), 0, -Math.atan2(dx, Math.max(0.06, dy)));
-            if (len < 0.01) activeMesh.rotation.set(...(creativeActionFrame.toolRot || [0, 0, 0]));
-          }
-          creativeHandToToolErrorM = Number(
-            Math.hypot(activeMesh.position.x - mx, activeMesh.position.y - my, activeMesh.position.z - mz).toFixed(4)
-          );
-        } else {
-          activeMesh.position.copy(rightHandWorldVec);
-          const tr = creativeActionFrame.toolRot || [0, 0, 0];
-          activeMesh.rotation.set(tr[0], tr[1], tr[2]);
-          creativeHandToToolErrorM = Number(activeMesh.position.distanceTo(rightHandWorldVec).toFixed(4));
+      const activeMesh = toolsMap[activeToolName] || null;
+
+      if (activeToolName !== "none") {
+        let fixedAnchor = creativeActionFrame.fixedMechanismAnchorWorld || null;
+        if (activeToolName === "sluice_gate_handle" && this.creativeWorld.riceField?.sluiceHandleAnchor) {
+          this.creativeWorld.root.updateMatrixWorld(true);
+          const v = new THREE.Vector3();
+          this.creativeWorld.riceField.sluiceHandleAnchor.getWorldPosition(v);
+          fixedAnchor = [v.x, v.y, v.z];
         }
+
+        solveAndAttachToolGeometry(THREE, {
+          toolMesh: activeMesh,
+          toolName: activeToolName,
+          rig: wk,
+          rightPalmWorld: rightHandWorldVec,
+          leftPalmWorld: leftHandWorldVec,
+          attachmentState: attachState,
+          dualHandState: dualState,
+          gripStrength: creativeActionFrame.gripStrength ?? 0.92,
+          secondaryGripStrength: creativeActionFrame.secondaryGripStrength ?? null,
+          desiredWorldEuler: creativeActionFrame.toolRot || null
+        });
+
+        wk.root.updateMatrixWorld(true);
+        if (activeMesh) activeMesh.updateMatrixWorld(true);
+
+        creativeContactDiagnostics = measureGeometricContactDiagnostics(THREE, {
+          toolMesh: activeMesh,
+          toolName: activeToolName,
+          rig: wk,
+          attachmentState: attachState,
+          dualHandState: dualState,
+          targetSurfaceWorld: creativeActionFrame.targetSurfaceWorld || null,
+          expectWorkingTipContact: Boolean(creativeActionFrame.expectWorkingTipContact),
+          fixedMechanismAnchorWorld: fixedAnchor,
+          fixedMechanismAxisWorld: creativeActionFrame.fixedMechanismAxisWorld || null,
+          physicalEvents: creativeActionFrame.physicalEvents || null,
+          reachability: creativeFullBodyIkInfo?.reachability || null
+        });
+        creativeHandToToolErrorM = creativeContactDiagnostics?.primaryPalmToGripDistM ?? 0;
+      } else if (typeof wk.applyHandGripPose === "function") {
+        wk.applyHandGripPose("right", creativeActionFrame.handPoseOverride || "open_relaxed", creativeActionFrame.handPoseOverride ? 0.92 : 0.25);
+        wk.applyHandGripPose("left", "open_relaxed", 0.22);
       }
     }
 
-    // If camera is tracking_shot or extreme_closeup, steer camera look/position smoothly to follow character!
-    if (shot === "tracking_shot" || shot === "extreme_closeup") {
+    // PART H — FULL 7-SHOT ACTION-AWARE UNOBSTRUCTED CAMERA STAGING GRAMMAR
+    // Supports: establishing_shot, medium_action, hand_tool_closeup, over_the_shoulder,
+    //           side_interaction, reaction_shot, result_reveal — NEVER blocked by foliage or Maou 2D overlay!
+    const activeShotGrammar =
+      (isCreativeWorldMode && creativeActionFrame?.cameraRecommendedShot) ||
+      (shot === "wide_establishing" ? "establishing_shot" : shot);
+    const activeActionShot =
+      isCreativeWorldMode &&
+      creativeActionFrame?.cameraFocusWorld &&
+      activeShotGrammar !== "establishing_shot" &&
+      shot !== "wide_establishing";
+
+    if (activeActionShot) {
+      const fW = creativeActionFrame.cameraFocusWorld;
+      const isRightSideWork = fW[0] > 0.25;
+      const aspectRatio = this.width / Math.max(1, this.height);
+      const isPortrait = aspectRatio < 0.85;
+
+      let safeAz = isRightSideWork ? 0.44 : -0.44;
+      let safeElev = 0.27;
+      let baseDist = isPortrait ? 3.15 : 2.55;
+      let lookYOff = 0.10;
+
+      if (activeShotGrammar === "hand_tool_closeup") {
+        safeAz = isRightSideWork ? 0.42 : -0.42;
+        safeElev = 0.23;
+        baseDist = isPortrait ? 2.18 : 1.78;
+        lookYOff = 0.08;
+      } else if (activeShotGrammar === "over_the_shoulder") {
+        safeAz = isRightSideWork ? 0.86 : -0.86;
+        safeElev = 0.30;
+        baseDist = isPortrait ? 2.60 : 2.15;
+        lookYOff = 0.14;
+      } else if (activeShotGrammar === "side_interaction" || activeShotGrammar === "side_inspection") {
+        safeAz = isRightSideWork ? 0.62 : -0.62;
+        safeElev = 0.26;
+        baseDist = isPortrait ? 2.95 : 2.42;
+        lookYOff = 0.10;
+      } else if (activeShotGrammar === "reaction_shot") {
+        safeAz = isRightSideWork ? 0.32 : -0.32;
+        safeElev = 0.18;
+        baseDist = isPortrait ? 2.42 : 1.98;
+        lookYOff = 0.22;
+      } else if (activeShotGrammar === "result_reveal") {
+        safeAz = -0.30 + Math.sin(tSec * 0.45) * 0.06;
+        safeElev = 0.33;
+        baseDist = isPortrait ? 4.35 : 3.55;
+        lookYOff = 0.06;
+      }
+
+      const actDist = baseDist * (1.0 - Math.min(1, sceneElapsedSec / 3.4) * 0.055);
+      const horiz = actDist * Math.cos(safeElev);
+      // Shift look target slightly so working hands & tool stay cleanly opposite Maou's bottom-right 2D overlay!
+      const presenterSafeBiasX = isPortrait ? 0.12 : 0.08;
+      this.camLookGoal.set(fW[0] + presenterSafeBiasX, fW[1] + lookYOff, fW[2]);
+      this.camPosGoal.set(
+        fW[0] + presenterSafeBiasX + Math.sin(safeAz) * horiz + shakeX * 0.35,
+        fW[1] + lookYOff + Math.sin(safeElev) * actDist + shakeY * 0.35,
+        fW[2] + Math.cos(safeAz) * horiz
+      );
+      const actDamp = isHardCut || sceneElapsedSec < 0.06 ? 1.0 : 1 - Math.exp(-0.32);
+      this.camera.position.lerp(this.camPosGoal, actDamp);
+      this.cameraTarget.lerp(this.camLookGoal, actDamp);
+      this.camera.lookAt(this.cameraTarget);
+    } else if (shot === "tracking_shot" || shot === "extreme_closeup") {
       const focusPoint =
         shot === "extreme_closeup" && interactiveNode
           ? [rightHandWorldVec.x, rightHandWorldVec.y, rightHandWorldVec.z]
@@ -6208,7 +6461,7 @@ export class Maou3DStage {
     }
 
     // 3. ANIMATE CUSTOM GEMINI 3D TIMELINE OBJECTS (+ VT-INSPIRED VECTORS / SPOTLIGHT / EXPLODE / THERMAL!)
-    if (this.rimLight) {
+    if (this.rimLight && !isCreativeWorldMode) {
       if (phase === "TAPI") {
         this.rimLight.color.setHex(0xf43f5e);
         this.rimLight.intensity = 1.25 + Math.sin(tSec * 7) * 0.25;
@@ -6916,6 +7169,9 @@ export class Maou3DStage {
         leftArmRotZ: wk.leftArm.rotation.z,
         rightArmRotX: wk.rightArm.rotation.x,
         rightArmRotZ: wk.rightArm.rotation.z,
+        hipsQuat: [wk.hips.quaternion.x, wk.hips.quaternion.y, wk.hips.quaternion.z, wk.hips.quaternion.w],
+        leftArmQuat: [wk.leftArm.quaternion.x, wk.leftArm.quaternion.y, wk.leftArm.quaternion.z, wk.leftArm.quaternion.w],
+        rightArmQuat: [wk.rightArm.quaternion.x, wk.rightArm.quaternion.y, wk.rightArm.quaternion.z, wk.rightArm.quaternion.w],
         leftForearmRotX: wk.leftForearm?.rotation?.x ?? 0,
         rightForearmRotX: wk.rightForearm?.rotation?.x ?? 0,
         leftFingerCurl: fingerCurlLeft,
@@ -7036,21 +7292,33 @@ export class Maou3DStage {
         })
       : { steam: 0, water: 0, fire: 0, dust: 0 };
 
+    const frameRenderStartMs = typeof performance !== "undefined" ? performance.now() : Date.now();
     const activeDofAperture =
       shot === "extreme_closeup" ? 0.44 : shot === "closeup_drama" ? 0.34 : shot === "wide_establishing" ? 0.12 : 0.22;
     const postResult = this.postPipeline
       ? this.postPipeline.render(this.scene, this.camera, { dofAperture: activeDofAperture, phase })
       : (this.renderer.render(this.scene, this.camera), { postApplied: false, preset: "direct" });
+    const frameRenderMs = Number(((typeof performance !== "undefined" ? performance.now() : Date.now()) - frameRenderStartMs).toFixed(2));
     if (this.lastFrameTelemetry) {
+      const matStats = getMaterialSystemStats();
       this.lastFrameTelemetry.rendering = {
         backend: "webgl2",
         webgpuExperimentalAvailable: Boolean(this.webgpuProbe?.webgpuExperimentalAvailable),
         qualityPreset: this.renderQualityPreset,
+        executionQualityProfile: this.executionQualityProfile,
+        lightingPlanId: this.activeLightingPlanId,
+        skyDomeActive: Boolean(this.dioramaParts?.skyDome),
         postApplied: Boolean(postResult?.postApplied),
         dofAmount: postResult?.dofAmount ?? 0,
         physicalPbrActive: Boolean(this.worker?.isCinematicPBR),
         shadowMapEnabled: Boolean(this.renderer?.shadowMap?.enabled),
-        toneMappingExposure: this.renderer?.toneMappingExposure ?? 1.16
+        toneMappingExposure: this.renderer?.toneMappingExposure ?? 1.16,
+        worldBuildMs: this.lastWorldBuildMs || 0,
+        frameRenderMs,
+        materialStats: matStats,
+        styleValidation: this.lastStyleValidation || null,
+        rigContractValid: Boolean(this.workerRigContract?.valid),
+        visualAssetPlanSummary: this.lastVisualAssetPlan?.summary || null
       };
       this.lastFrameTelemetry.physics = {
         deterministic: true,
@@ -7066,6 +7334,18 @@ export class Maou3DStage {
         stageAxisClamped: camDirector.stageAxisClamped
       };
       if (isCreativeWorldMode && this.creativeWorld) {
+        // Project active hand contact point to screen-space [0..1] to verify ZERO Maou 2D overlay obstruction!
+        let contactScreenPos = null;
+        let contactClearOfMaouOverlay = true;
+        if (rightHandWorldVec) {
+          this.camera.updateMatrixWorld(true);
+          const proj = rightHandWorldVec.clone().project(this.camera);
+          const sx = (proj.x + 1) * 0.5;
+          const sy = (1 - proj.y) * 0.5;
+          contactScreenPos = [Number(sx.toFixed(3)), Number(sy.toFixed(3))];
+          // Maou 2D presenter occupies bottom-right (x > 0.68 && y > 0.62) and subtitle bar sits at y > 0.89
+          contactClearOfMaouOverlay = !(sx > 0.68 && sy > 0.62) && sy < 0.89 && sx >= 0.04 && sx <= 0.96 && sy >= 0.05;
+        }
         this.lastFrameTelemetry.creativeWorld = {
           category: this.creativeWorld.spec?.concept?.environmentCategory || "unknown",
           isSynthesizedNovel: Boolean(this.creativeWorld.spec?.concept?.isSynthesizedNovel),
@@ -7074,9 +7354,28 @@ export class Maou3DStage {
           validationPassed: Boolean(this.creativeWorld.spec?.validation?.valid),
           actionType: creativeActionFrame?.actionType || "idle",
           lifecycleStage: creativeActionFrame?.lifecycleStage || "idle",
+          shotTransitionType,
+          shotKey,
+          activeShotGrammar,
           footPlanted: Boolean(creativeActionFrame?.footPlanted),
           activeTool: creativeActionFrame?.activeTool || "none",
+          dualHandState: creativeContactDiagnostics?.dualHandState || creativeActionFrame?.dualHandState || "fully_unheld",
+          anatomicallyReachable: creativeFullBodyIkInfo ? Boolean(creativeFullBodyIkInfo.anatomicallyReachable) : true,
+          reachability: creativeFullBodyIkInfo?.reachability || null,
           handToToolErrorM: creativeHandToToolErrorM,
+          contact: creativeContactDiagnostics,
+          contactScreenPos,
+          contactClearOfMaouOverlay,
+          cameraCompositionSafe: Boolean(
+            (activeActionShot ||
+              activeShotGrammar === "establishing_shot" ||
+              activeShotGrammar === "medium_action" ||
+              activeShotGrammar === "result_reveal" ||
+              shot === "wide_establishing" ||
+              shot === "side_inspection" ||
+              shot === "medium_shot") &&
+              contactClearOfMaouOverlay
+          ),
           construction: creativeConstructionTelemetry,
           livingBehavior: creativeBehaviorTelemetry
         };
@@ -7092,8 +7391,8 @@ export class Maou3DStage {
         this.dioramaParts?.backWall?.geometry?.parameters?.width ?? null;
       if (this.renderer?.info) {
         this.lastFrameTelemetry.rendererInfo = {
-          drawCalls: this.renderer.info.render?.calls ?? 0,
-          triangles: this.renderer.info.render?.triangles ?? 0,
+          drawCalls: postResult?.sceneDrawCalls ?? this.renderer.info.render?.calls ?? 0,
+          triangles: postResult?.sceneTriangles ?? this.renderer.info.render?.triangles ?? 0,
           geometries: this.renderer.info.memory?.geometries ?? 0,
           textures: this.renderer.info.memory?.textures ?? 0
         };

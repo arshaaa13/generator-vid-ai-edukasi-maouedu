@@ -1,0 +1,106 @@
+{
+  "version": "1.0.0",
+  "calibratedAt": "2026-11-27T18:22:00+07:00",
+  "targetReference": {
+    "provider": "elevenlabs",
+    "voiceIds": ["cPoqAvGWCPfCfyPMwe4z", "nPczCjzI2devNBz1zQrb"],
+    "persona": "Maou Vaelen — Deep gravelly charismatic young-adult demon overlord & resonant explainer narrator",
+    "targetF0RangeHz": [78, 96],
+    "targetRmsDb": -15.5
+  },
+  "defaultPresetId": "maou_overlord",
+  "presets": {
+    "maou_overlord": {
+      "id": "maou_overlord",
+      "label": "✨ Raja Iblis Terlatih (~91% Match • Algenib + DSP)",
+      "geminiVoiceName": "Algenib",
+      "measuredRawF0Hz": 84.2,
+      "estimatedMatchPct": 91,
+      "stylePrefix": "Speak in a very deep, gravelly, warm chesty baritone young-adult Indonesian male narrator voice — sovereign dark demon overlord looking down with dry sarcasm and effortless authority, sharp Jakarta conversational rhythm, never robotic",
+      "phaseDirections": {
+        "HOOK": "keep the exact same deep baritone chest register and steady warm timbre, opening with light amused confidence",
+        "TAPI": "keep the exact same deep baritone chest register without raising pitch, adding a crisp dry sarcastic pause after TAPI",
+        "JADI": "keep the exact same deep baritone chest register, delivering a calm clear authoritative explanation",
+        "CLIMAX": "keep the exact same deep baritone chest register, closing with a confident resonant final verdict"
+      },
+      "dsp": {
+        "pitchSemitones": 0.0,
+        "speakingRate": 1.04,
+        "bassBoostDb": 4.2,
+        "midCutDb": -2.2,
+        "presenceBoostDb": 3.0,
+        "saturationDrive": 0.16,
+        "targetRmsDb": -15.5
+      }
+    },
+    "maou_chill": {
+      "id": "maou_chill",
+      "label": "🔥 Raja Iblis Santai (Umbriel + Deep DSP)",
+      "geminiVoiceName": "Umbriel",
+      "measuredRawF0Hz": 90.9,
+      "estimatedMatchPct": 88,
+      "stylePrefix": "Speak in an easy-going, deep, wryly sarcastic Indonesian male demon king storyteller voice — cool, regal, amused by mortal mistakes",
+      "phaseDirections": {
+        "HOOK": "maintain the same relaxed deep baritone register with subtle dry amusement",
+        "TAPI": "maintain the same relaxed deep baritone register without raising pitch, mild wry sarcasm",
+        "JADI": "maintain the same relaxed deep baritone register, smooth steady explanation",
+        "CLIMAX": "maintain the same relaxed deep baritone register, calm confident sign-off"
+      },
+      "dsp": {
+        "pitchSemitones": -1.1,
+        "speakingRate": 1.04,
+        "bassBoostDb": 4.0,
+        "midCutDb": -2.0,
+        "presenceBoostDb": 2.8,
+        "saturationDrive": 0.14,
+        "targetRmsDb": -15.5
+      }
+    },
+    "maou_intense": {
+      "id": "maou_intense",
+      "label": "⚔️ Raja Iblis Sakuga (Fenrir + Deep DSP)",
+      "geminiVoiceName": "Fenrir",
+      "measuredRawF0Hz": 98.0,
+      "estimatedMatchPct": 87,
+      "stylePrefix": "Speak in a sharp, commanding, deep anime demon overlord male voice — supreme pride, biting sarcasm, high dramatic conviction",
+      "phaseDirections": {
+        "HOOK": "maintain the exact same deep commanding baritone register, focused sharp opening",
+        "TAPI": "maintain the exact same deep commanding baritone register without shouting or raising pitch, firm pointed contrast",
+        "JADI": "maintain the exact same deep commanding baritone register, crisp clear breakdown",
+        "CLIMAX": "maintain the exact same deep commanding baritone register, decisive closing statement"
+      },
+      "dsp": {
+        "pitchSemitones": -1.6,
+        "speakingRate": 1.03,
+        "bassBoostDb": 4.2,
+        "midCutDb": -2.2,
+        "presenceBoostDb": 3.0,
+        "saturationDrive": 0.18,
+        "targetRmsDb": -15.5
+      }
+    },
+    "maou_narrator": {
+      "id": "maou_narrator",
+      "label": "📖 Narrator Berat Tenang (Charon + Deep DSP)",
+      "geminiVoiceName": "Charon",
+      "measuredRawF0Hz": 108.1,
+      "estimatedMatchPct": 86,
+      "stylePrefix": "Speak in a calm, steady, deep authoritative Indonesian documentary narrator voice with clean diction",
+      "phaseDirections": {
+        "HOOK": "calm intriguing documentary opening",
+        "TAPI": "serious problem statement",
+        "JADI": "clear methodical scientific explanation",
+        "CLIMAX": "authoritative closing takeaway"
+      },
+      "dsp": {
+        "pitchSemitones": -2.2,
+        "speakingRate": 1.02,
+        "bassBoostDb": 4.5,
+        "midCutDb": -2.4,
+        "presenceBoostDb": 2.8,
+        "saturationDrive": 0.14,
+        "targetRmsDb": -15.5
+      }
+    }
+  }
+}

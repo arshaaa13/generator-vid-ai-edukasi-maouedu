@@ -10,6 +10,7 @@ import {
   synthesizeNovelEnvironmentBlueprint
 } from "./creative-knowledge-base.js";
 import { validateAndNormalizeSceneSpec } from "./scene-specification-engine.js";
+import { planVisualAssetIntelligence } from "./visual-asset-intelligence.js";
 
 /**
  * Classifies an arbitrary Indonesian/English user request into either a rich domain blueprint
@@ -25,6 +26,9 @@ export function classifyCreativeEnvironmentCategory(promptText = "") {
   // Check explicit indoor glass aquarium BEFORE koi_pond so "akuarium ikan koi" builds an Aquarium!
   if (/\b(akuarium|aquarium|aquascape|tank kaca)\b/i.test(txt)) {
     return { category: "aquarium", matchedBlueprint: true };
+  }
+  if (/\b(sawah|padi|minapadi|irigasi|dolomit|wereng|rice field|rice paddy|paddy field)\b/i.test(txt)) {
+    return { category: "rice_field", matchedBlueprint: true };
   }
   if (/\b(kolam|koi|arwana|ikan hias|pond|fish pond|filter tetes)\b/i.test(txt)) {
     return { category: "koi_pond", matchedBlueprint: true };
@@ -141,10 +145,31 @@ export function planCreativeSceneSpecification(promptText = "", options = {}) {
     educationalNarrative
   };
 
-  return validateAndNormalizeSceneSpec(rawSpec);
+  const normalized = validateAndNormalizeSceneSpec(rawSpec);
+  normalized.qualityProfile = String(options.qualityProfile || "production").toLowerCase();
+  normalized.visualAssetPlan = planVisualAssetIntelligence(normalized, {
+    qualityProfile: normalized.qualityProfile,
+    artDirectionId: normalized.artDirection?.id || "premium_stylized_3d",
+    installedGlbSlotIds: options.installedGlbSlotIds || []
+  });
+  return normalized;
 }
 
 function buildDomainActionStages(bp, wantsConstruction) {
+  if (bp.category === "rice_field") {
+    return [
+      { id: "rice_1_inspect_field", action: "rice_inspect_field", tool: "none", targetObjectId: "paddy_terrace_left", durationSec: 2.8, educationalGoal: "Petani berjalan menyusuri pematang dan memeriksa kondisi lahan sawah secara menyeluruh." },
+      { id: "rice_2_check_soil_ph", action: "rice_check_soil_ph", tool: "soil_ph_meter", targetObjectId: "soil_test_zone", durationSec: 3.2, educationalGoal: "Menusukkan probe soil pH meter langsung ke tanah basah dan membaca tingkat keasaman (pH 5.2)." },
+      { id: "rice_3_spread_dolomite", action: "rice_spread_dolomite", tool: "dolomite_scoop", targetObjectId: "soil_test_zone", durationSec: 3.2, educationalGoal: "Menaburkan kapur dolomit secara merata ke tanah asam hingga lapisan mineral melapisi tanah." },
+      { id: "rice_4_manage_irrigation", action: "rice_manage_irrigation", tool: "sluice_gate_handle", targetObjectId: "irrigation_sluice", durationSec: 3.2, educationalGoal: "Menggenggam gagang pintu air irigasi dan mengangkatnya hingga air mengalir deras masuk petak sawah." },
+      { id: "rice_5_inspect_growth", action: "rice_inspect_growth", tool: "magnifying_glass", targetObjectId: "paddy_terrace_left", durationSec: 2.8, educationalGoal: "Memeriksa pertumbuhan anakan padi dan bulir malai secara dekat dengan kaca pembesar." },
+      { id: "rice_6_pest_problem", action: "rice_pest_problem", tool: "none", targetObjectId: "paddy_terrace_left", durationSec: 2.8, educationalGoal: "Menemukan koloni hama wereng pada pangkal batang padi dan gejala daun menguning." },
+      { id: "rice_7_natural_pest_control", action: "rice_natural_pest_control", tool: "pest_sprayer", targetObjectId: "paddy_terrace_left", durationSec: 3.2, educationalGoal: "Menyemprotkan pestisida nabati alami langsung ke batang padi sehingga wereng hilang dan kumbang predator aktif." },
+      { id: "rice_8_plant_seedlings", action: "rice_plant_seedlings", tool: "rice_seedling_bundle", targetObjectId: "soil_test_zone", durationSec: 3.2, educationalGoal: "Menggenggam bibit padi muda, menancapkannya ke lumpur basah, dan melepaskannya tertanam rapi." },
+      { id: "rice_9_tending_watering", action: "rice_tending_watering", tool: "watering_can", targetObjectId: "soil_test_zone", durationSec: 3.0, educationalGoal: "Menyiram bibit padi baru tanam dengan gembor air hingga permukaan tanah basah segar." },
+      { id: "rice_10_cinematic_reveal", action: "rice_cinematic_reveal", tool: "none", targetObjectId: "paddy_terrace_left", durationSec: 3.0, educationalGoal: "Menampilkan hasil akhir ekosistem sawah sehat: padi menguning subur, irigasi jernih, dan ikan minapadi berenang." }
+    ];
+  }
   if (bp.category === "koi_pond" && wantsConstruction) {
     return [
       { id: "stage_1_dig_basin", action: "dig_pond_basin", tool: "shovel", targetObjectId: "pond_basin", durationSec: 3.4, educationalGoal: "Menggali cekungan kolam secara bertahap dengan cangkul/sekop sehingga tanah terbuka dan gundukan tanah terbentuk." },
