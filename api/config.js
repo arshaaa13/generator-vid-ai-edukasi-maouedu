@@ -29,6 +29,7 @@ export async function GET() {
       elevenlabsVoiceId: process.env.ELEVENLABS_VOICE_ID || CHARACTER_BIBLE.defaultVoiceId,
       defaultVoiceProvider: "gemini_free",
       defaultFreePreset: "maou_overlord",
+      defaultExportStylePreset: "clean_cinematic",
       trainedVoiceProfile: getTrainedVoiceProfile(),
       productionVoiceStatus: getProductionVoiceStatus({
         hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),

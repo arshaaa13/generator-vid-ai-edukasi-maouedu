@@ -243,11 +243,20 @@
           </label>
         </div>
 
-        <label class="field-label" style="margin-top:6px;">🎛️ Overlay &amp; Audio (Langsung Terlihat / Terdengar)</label>
+        <label class="field-label" style="margin-top:6px;">🎬 Gaya Presentasi Export (Preset Video)</label>
+        <select id="exportStylePresetSelect" style="width:100%;padding:7px 10px;border-radius:8px;background:#0f172a;color:#f8fafc;border:1px solid rgba(16,185,129,0.45);font-size:0.77rem;margin-bottom:6px;">
+          <option value="clean_cinematic" selected>🎬 Clean Cinematic (Default — Hanya Watermark MaouEdu)</option>
+          <option value="studio_editorial">📺 Studio Editorial (Kartu Info, Header &amp; Label Lengkap)</option>
+        </select>
+        <small id="exportStylePresetHint" class="field-hint" style="display:block;margin-bottom:6px;font-size:0.70rem;color:#94a3b8;">
+          Default bersih: tanpa popup, kartu info, label dekoratif, presenter, atau subtitle otomatis — hanya watermark statis <strong>MaouEdu</strong> di kanan bawah.
+        </small>
+
+        <label class="field-label" style="margin-top:4px;">🎛️ Overlay Opsional &amp; Audio</label>
         <div class="toggle-list">
           <label class="toggle-item">
-            <input type="checkbox" id="toggleMcOverlay" checked />
-            <span>👑 <strong>Karakter Anime MC Raja Iblis</strong> (tampil di layar)</span>
+            <input type="checkbox" id="toggleMcOverlay" />
+            <span>👑 <strong>Presenter Anime Maou</strong> (opsional — nonaktif di Clean Cinematic)</span>
           </label>
           <div class="presenter-control-card" id="presenterControlCard">
             <div class="presenter-card-header">
@@ -258,8 +267,8 @@
               </div>
             </div>
             <div class="presenter-mode-pills" role="group" aria-label="Mode Presenter Maou">
-              <button type="button" class="presenter-mode-pill active" data-presenter-mode="with_presenter" aria-pressed="true">Dengan</button>
-              <button type="button" class="presenter-mode-pill" data-presenter-mode="without_presenter" aria-pressed="false">Tanpa</button>
+              <button type="button" class="presenter-mode-pill" data-presenter-mode="with_presenter" aria-pressed="false">Dengan</button>
+              <button type="button" class="presenter-mode-pill active" data-presenter-mode="without_presenter" aria-pressed="true">Tanpa</button>
               <button type="button" class="presenter-mode-pill" data-presenter-mode="per_scene" aria-pressed="false">Per-Scene</button>
             </div>
             <div class="presenter-controls-grid" id="presenterControlsGrid">
@@ -318,8 +327,8 @@
             </div>
           </div>
           <label class="toggle-item">
-            <input type="checkbox" id="toggleYellowSubtitles" checked />
-            <span>💬 <strong>Subtitle Highlight</strong> (kotak warna khas VT)</span>
+            <input type="checkbox" id="toggleYellowSubtitles" />
+            <span>💬 <strong>Subtitle Manual</strong> (opsional — nonaktif di Clean Cinematic)</span>
           </label>
           <label class="toggle-item">
             <input type="checkbox" id="toggleSfx" checked />
@@ -345,6 +354,7 @@
           <select id="exportQualitySelect" style="width:100%;padding:7px 10px;border-radius:8px;background:#0f172a;color:#f8fafc;border:1px solid rgba(255,255,255,0.16);font-size:0.78rem;">
             <option value="720x1280">🎯 9:16 Vertical HD • 720×1280 • 30fps (TikTok/Reels/Shorts)</option>
             <option value="1080x1920">💎 9:16 Vertical Full HD • 1080×1920 • 30fps (Kualitas Maksimal)</option>
+            <option value="720x720">🟦 1:1 Square • 720×720 • 30fps (Feed Standar)</option>
             <option value="1080x1080">🟦 1:1 Square HD • 1080×1080 • 30fps (Feed Instagram/X)</option>
             <option value="1280x720">🖥️ 16:9 Landscape HD • 1280×720 • 30fps (YouTube/Presentasi)</option>
           </select>

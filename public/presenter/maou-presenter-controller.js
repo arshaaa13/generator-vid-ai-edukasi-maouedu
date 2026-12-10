@@ -108,12 +108,12 @@ export const EXPRESSION_PROFILES = Object.freeze({
 });
 
 export const DEFAULT_PRESENTER_CONFIG = Object.freeze({
-  mode: "with_presenter", // "with_presenter" | "without_presenter" | "per_scene"
+  mode: "without_presenter", // clean_cinematic default; manual "with_presenter" | "per_scene" preserved
   placement: "auto", // "auto" | "left" | "right" | "bottom_center" | "pip" | "hidden"
   scale: 1.0,
   expression: "auto", // "auto" | 6 PRESENTER_EXPRESSIONS
   gesture: "auto", // "auto" | PRESENTER_GESTURES
-  showFocusPointer: true
+  showFocusPointer: false
 });
 
 const STORAGE_KEY = "maou_presenter_config_v1";

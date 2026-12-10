@@ -12,8 +12,17 @@ import {
 } from "/anime-mappa-engine.js";
 import { exportDeterministicMp4Video } from "/video-engine/mp4-video-exporter.js";
 import { MaouPromptToVideoWorkflow } from "/video-engine/prompt-to-video-workflow.js";
-import { applyClientBaritoneDsp, applyNeuralVoiceMasterDsp } from "/voice-dsp-client.js";
-import { synthesizeIndonesianNeuralPcm } from "/piper-neural-tts.js";
+import {
+  DEFAULT_EXPORT_STYLE_PRESET,
+  createCleanExportTelemetryTracker,
+  drawMaouEduWatermark,
+  normalizeExportStylePreset,
+  recordCleanExportFrame,
+  resolveCleanCinematicTransition,
+  resolveExportVisualPolicy,
+  sanitizeAnime2dBlueprintForCleanCinematic,
+  validateCleanExportTelemetry
+} from "/video-engine/clean-cinematic-preset.js";
 import { evaluateAudioDrivenViseme } from "/animation-core/viseme-lipsync.js";
 import { MaouPresenterController } from "/presenter/maou-presenter-controller.js";
 import { initMaouPresenterUI } from "/presenter/maou-presenter-ui.js";
@@ -130,10 +139,20 @@ const prevSceneBtn = document.getElementById("prevSceneBtn");
 const nextSceneBtn = document.getElementById("nextSceneBtn");
 const addSceneBtn = document.getElementById("addSceneBtn");
 
-// Mutually-Exclusive Render Mode Selector + Active Overlay/Audio Toggles
+// Mutually-Exclusive Render Mode Selector + Clean Cinematic Preset + Active Overlay/Audio Toggles
 const renderModeGroup = document.getElementById("renderModeGroup");
+const exportStylePresetSelect = document.getElementById("exportStylePresetSelect");
 const toggleMcOverlay = document.getElementById("toggleMcOverlay");
 const toggleYellowSubtitles = document.getElementById("toggleYellowSubtitles");
+
+function getSelectedExportStylePreset() {
+  const fromSelect = exportStylePresetSelect?.value || "";
+  const fromStorage = localStorage.getItem("maou_export_style_preset") || "";
+  return normalizeExportStylePreset(fromSelect || fromStorage || DEFAULT_EXPORT_STYLE_PRESET);
+}
+
+let activeCleanExportTracker = null;
+let lastRenderedFramePolicyReport = null;
 const toggleSfx = document.getElementById("toggleSfx");
 const toggleBgm = document.getElementById("toggleBgm");
 const veoHeroToggleWrap = document.getElementById("veoHeroToggleWrap");
@@ -291,6 +310,7 @@ function captureStudioProjectSnapshot() {
     },
     exportConfig: {
       exportQuality,
+      exportStylePreset: getSelectedExportStylePreset(),
       aspectRatio,
       width: ew || 720,
       height: eh || 1280,
@@ -323,6 +343,10 @@ function applyLoadedStudioProject(proj) {
   }
   if (proj.exportConfig?.exportQuality && exportQualitySelect) {
     exportQualitySelect.value = proj.exportConfig.exportQuality;
+  }
+  if (proj.exportConfig?.exportStylePreset && exportStylePresetSelect) {
+    exportStylePresetSelect.value = normalizeExportStylePreset(proj.exportConfig.exportStylePreset);
+    localStorage.setItem("maou_export_style_preset", exportStylePresetSelect.value);
   }
   if (proj.voiceConfig) {
     const vc = proj.voiceConfig;
@@ -640,7 +664,7 @@ function updateVoiceStatusUI(keysArg = null) {
   const profileTxt = `${pv.voiceProfile || "maou_overlord"} (${pv.speakerId || "Algenib"} + Broadcast DSP v${pv?.integrity?.profileVersion || "1.0.0"})`;
   const runtimeTxt = pv.inferenceRuntime || "Gemini Free Style-Aware TTS (Algenib) + Node Broadcast PCM DSP";
   const modelStatusTxt = !integrityOk
-    ? `Model Error: ${pv?.integrity?.diagnosis || "Checkpoint corrupt/missing"}`
+    ? `${pv?.integrity?.errorCategory || pv?.modelStatus || "MODEL_ERROR"}: ${pv?.integrity?.diagnosis || "Voice integrity check failed"}`
     : hasGem
       ? pv.modelStatusLabel || "Locked & Verified (IDR 0 • Ready)"
       : "Model Intact — Gemini Free Runtime Key Not Set";
@@ -4519,11 +4543,32 @@ function renderCompositeFrame({
   const resolvedRate = (audioPlaybackRate || audioEntry?.playbackRate || 1.0) * audioSync.playbackRate;
   const visemeElapsedSec = Math.max(0, sceneElapsedSec - (audioSync.offsetSec || 0));
   const mode = getSelectedRenderMode();
+  const exportStylePreset = getSelectedExportStylePreset();
   const presenterState = presenterController.resolveForScene(scene, {
     sceneIndex,
     renderMode: mode,
     legacyToggleChecked: Boolean(toggleMcOverlay?.checked)
   });
+  const manualPresenterEnabled = Boolean(
+    presenterState.visible && (presenterController.getConfig().mode !== "without_presenter" || toggleMcOverlay?.checked)
+  );
+  const visualPolicy = resolveExportVisualPolicy({
+    presetId: exportStylePreset,
+    manualShowPresenter: manualPresenterEnabled,
+    manualShowSubtitles: Boolean(toggleYellowSubtitles?.checked && scene?.subtitleVisible !== false)
+  });
+  const frameReport = {
+    presetId: visualPolicy.presetId,
+    drewPopupUi: false,
+    drewDecorativeOverlays: false,
+    drewSubtitles: false,
+    drewPresenter: false,
+    watermarkCount: 0,
+    watermarkMeta: null,
+    usedCameraShake: false,
+    usedFlashyTransition: false,
+    physicalEffectsPreserved: true
+  };
   const visemeEmotion =
     presenterState?.visemeEmotion ||
     (scene.mcPose === "sarcastic"
@@ -4622,13 +4667,18 @@ function renderCompositeFrame({
             chromaticPeak: 0.014
           }
         };
-        const aKey = `anime2d::${currentScript.topic || ""}::${sceneIndex}::${scene.animeRenderVersion || 1}`;
-        animeMappaEngine.renderFrame(bp, aKey, tSec, sceneElapsedSec, sceneDurationSec, liveVoice, {
-          showCharacter: presenterState.visible,
+        const effectiveBp = sanitizeAnime2dBlueprintForCleanCinematic(bp, visualPolicy.isCleanCinematic);
+        const aKey = `anime2d::${currentScript.topic || ""}::${sceneIndex}::${scene.animeRenderVersion || 1}::${visualPolicy.presetId}`;
+        animeMappaEngine.renderFrame(effectiveBp, aKey, tSec, sceneElapsedSec, sceneDurationSec, liveVoice, {
+          showCharacter: visualPolicy.showPresenter,
           scene,
           visemeState,
           presenterState
         });
+        if (visualPolicy.showPresenter) frameReport.drewPresenter = true;
+        if (!visualPolicy.isCleanCinematic && (bp.mangaSfxText || bp.impactBeat?.enabled)) {
+          frameReport.drewDecorativeOverlays = true;
+        }
         ctx.drawImage(animeMappaEngine.domElement, 0, 0, canvas.width, canvas.height);
         renderedPrimary = true;
         renderedPureAnime2D = true;
@@ -4639,7 +4689,9 @@ function renderCompositeFrame({
     }
     if (!renderedPrimary && stage3dReady && stage3d) {
       try {
-        stage3d.renderFrame(scene, currentScript.topic || "", tSec, sceneElapsedSec, liveVoice, sceneDurationSec, visemeState);
+        stage3d.renderFrame(scene, currentScript.topic || "", tSec, sceneElapsedSec, liveVoice, sceneDurationSec, visemeState, {
+          cleanCinematic: visualPolicy.isCleanCinematic
+        });
         ctx.drawImage(stage3d.domElement, 0, 0, canvas.width, canvas.height);
         renderedStage3D = true;
         renderedPrimary = true;
@@ -4654,39 +4706,55 @@ function renderCompositeFrame({
   const uiScale = Math.min(canvas.width / 540, canvas.height / 960);
   const uiOffsetX = (canvas.width - 540 * uiScale) * 0.5;
   const uiOffsetY = (canvas.height - 960 * uiScale) * 0.5;
+  const resolvedTransition = resolveCleanCinematicTransition(
+    scene.transitionStyle || "cut",
+    scene.transitionDurationSec,
+    visualPolicy.isCleanCinematic
+  );
 
   if (renderedPureAnime2D) {
-    // Light bottom gradient only near subtitle zone so the anime stage stays crystal clear!
-    const gradH = Math.round(175 * uiScale);
-    const subGrad = ctx.createLinearGradient(0, canvas.height - gradH, 0, canvas.height);
-    subGrad.addColorStop(0, "rgba(9, 10, 15, 0)");
-    subGrad.addColorStop(1, "rgba(9, 10, 15, 0.62)");
-    ctx.fillStyle = subGrad;
-    ctx.fillRect(0, canvas.height - gradH, canvas.width, gradH);
-
-    // Sharp minimal broadcast anime typography (NO rounded mobile-app pills & hidden during Impact Frames!)
-    const isImpactNow = Boolean(animeMappaEngine && animeMappaEngine.lastImpactMode > 0.5);
-    if (!isImpactNow) {
-      drawBroadcastAnimeTitleCard(ctx, scene, sceneElapsedSec);
+    if (visualPolicy.showSubtitleBackdrop) {
+      const gradH = Math.round(175 * uiScale);
+      const subGrad = ctx.createLinearGradient(0, canvas.height - gradH, 0, canvas.height);
+      subGrad.addColorStop(0, "rgba(9, 10, 15, 0)");
+      subGrad.addColorStop(1, "rgba(9, 10, 15, 0.62)");
+      ctx.fillStyle = subGrad;
+      ctx.fillRect(0, canvas.height - gradH, canvas.width, gradH);
     }
-    ctx.save();
-    ctx.translate(uiOffsetX, uiOffsetY);
-    ctx.scale(uiScale, uiScale);
-    drawUntabiruSubtitles(ctx, scene);
-    ctx.restore();
+
+    if (visualPolicy.showTopHeader) {
+      const isImpactNow = Boolean(animeMappaEngine && animeMappaEngine.lastImpactMode > 0.5);
+      if (!isImpactNow) {
+        drawBroadcastAnimeTitleCard(ctx, scene, sceneElapsedSec);
+        frameReport.drewPopupUi = true;
+      }
+    }
+    if (visualPolicy.showSubtitles) {
+      ctx.save();
+      ctx.translate(uiOffsetX, uiOffsetY);
+      ctx.scale(uiScale, uiScale);
+      drawUntabiruSubtitles(ctx, scene);
+      ctx.restore();
+      frameReport.drewSubtitles = true;
+    }
     drawSceneTransitionEffect(ctx, {
       canvasW: canvas.width,
       canvasH: canvas.height,
-      transitionStyle: scene.transitionStyle || "cut",
+      transitionStyle: resolvedTransition.transitionStyle,
       sceneElapsedSec,
-      transitionDurationSec: Number.isFinite(Number(scene.transitionDurationSec)) ? Number(scene.transitionDurationSec) : 0.24,
+      transitionDurationSec: resolvedTransition.transitionDurationSec,
       sceneIndex
     });
-    return;
+    if (visualPolicy.showWatermark) {
+      frameReport.watermarkMeta = drawMaouEduWatermark(ctx, canvas.width, canvas.height);
+      frameReport.watermarkCount = frameReport.watermarkMeta ? 1 : 0;
+    }
+    lastRenderedFramePolicyReport = frameReport;
+    if (activeCleanExportTracker) recordCleanExportFrame(activeCleanExportTracker, frameReport);
+    return frameReport;
   }
 
-  // Wrap all 2D overlays (2.5D fallback, meter, confetti, gradient, header, cards, MC, subtitles)
-  // in aspect-safe logical 540x960 coordinates after WebGL / native video has been drawn 1:1.
+  // Wrap all optional 2D overlays (2.5D fallback, editorial cards, subtitles) in aspect-safe coordinates
   ctx.save();
   if (!renderedPrimary) {
     ctx.save();
@@ -4697,57 +4765,96 @@ function renderCompositeFrame({
   ctx.translate(uiOffsetX, uiOffsetY);
   ctx.scale(uiScale, uiScale);
 
-  if (renderedStage3D) {
-    drawScienceMeter(ctx, scene.visual?.meter, scene.phase, tSec);
-    if (scene.phase === "CLIMAX" || scene.visual?.fx?.includes("confetti")) {
-      drawCelebrationConfetti(ctx, 540, tSec);
-    }
+  if (renderedStage3D && visualPolicy.showMeters && scene.visual?.meter) {
+    drawScienceMeter(ctx, scene.visual.meter, scene.phase, tSec);
+    frameReport.drewPopupUi = true;
+  }
+  if (renderedStage3D && visualPolicy.showDecorativeConfetti && (scene.phase === "CLIMAX" || scene.visual?.fx?.includes("confetti"))) {
+    drawCelebrationConfetti(ctx, 540, tSec);
+    frameReport.drewDecorativeOverlays = true;
   }
 
-  // Light bottom gradient only near subtitle zone so the 3D stage stays crystal clear!
-  const subGrad = ctx.createLinearGradient(0, 960 - 175, 0, 960);
-  subGrad.addColorStop(0, "rgba(9, 10, 15, 0)");
-  subGrad.addColorStop(1, "rgba(9, 10, 15, 0.62)");
-  ctx.fillStyle = subGrad;
-  ctx.fillRect(-uiOffsetX / uiScale, 960 - 175, canvas.width / uiScale, 175 + uiOffsetY / uiScale);
+  if (visualPolicy.showSubtitleBackdrop) {
+    const subGrad = ctx.createLinearGradient(0, 960 - 175, 0, 960);
+    subGrad.addColorStop(0, "rgba(9, 10, 15, 0)");
+    subGrad.addColorStop(1, "rgba(9, 10, 15, 0.62)");
+    ctx.fillStyle = subGrad;
+    ctx.fillRect(-uiOffsetX / uiScale, 960 - 175, canvas.width / uiScale, 175 + uiOffsetY / uiScale);
+  }
 
-  // Classic 3D @untabiru5 / @dekodaid educational cards + rounded pills
-  drawTopVideoHeader(ctx, scene);
-  draw3dCalloutBadge(ctx, scene);
-  drawDekodaHookCard(ctx, scene.visual, tSec, sceneElapsedSec);
-  drawBelajarInfoPills(ctx, scene.visual, scene.phase, tSec);
-  drawMilestoneStampBanner(ctx, scene.visual, scene, tSec, sceneElapsedSec);
-  drawMaouVersusCard(ctx, scene.visual, tSec);
+  // Editorial cards, headers, callouts, hook/VS popups & stamps (disabled by default in clean_cinematic!)
+  if (visualPolicy.showTopHeader) {
+    drawTopVideoHeader(ctx, scene);
+    frameReport.drewPopupUi = true;
+  }
+  if (visualPolicy.showCallouts) {
+    draw3dCalloutBadge(ctx, scene);
+    frameReport.drewDecorativeOverlays = true;
+  }
+  if (visualPolicy.showHookCard) {
+    drawDekodaHookCard(ctx, scene.visual, tSec, sceneElapsedSec);
+    if (scene.visual?.hookCard) frameReport.drewPopupUi = true;
+  }
+  if (visualPolicy.showInfoCards) {
+    drawBelajarInfoPills(ctx, scene.visual, scene.phase, tSec);
+    if (scene.visual?.infoCards?.length) frameReport.drewPopupUi = true;
+  }
+  if (visualPolicy.showBannersAndStamps) {
+    drawMilestoneStampBanner(ctx, scene.visual, scene, tSec, sceneElapsedSec);
+    if (scene.visual?.bannerText || scene.visual?.comicText) frameReport.drewDecorativeOverlays = true;
+  }
+  if (visualPolicy.showVsCard) {
+    drawMaouVersusCard(ctx, scene.visual, tSec);
+    if (scene.visual?.vsCard?.leftTitle) frameReport.drewPopupUi = true;
+  }
   ctx.restore();
 
-  // Render Maou Virtual Presenter + Dynamic Focus Pointer in FULL viewport pixel coordinates
-  // so left/right/bottom_center/PiP & 3D screen-projected focus pointer align identically on 9:16, 1:1 & 16:9!
-  drawMcRajaIblisPresenter(ctx, scene, tSec, visemeState, {
-    sceneIndex,
-    presenterState,
-    sceneElapsedSec,
-    canvasW: canvas.width,
-    canvasH: canvas.height,
-    focusScreenPoint: renderedStage3D ? stage3d?.getActiveFocusScreenPoint?.() || null : null
-  });
+  // Render Maou Virtual Presenter ONLY when explicitly enabled (hidden by default in clean_cinematic!)
+  if (visualPolicy.showPresenter) {
+    drawMcRajaIblisPresenter(ctx, scene, tSec, visemeState, {
+      sceneIndex,
+      presenterState,
+      sceneElapsedSec,
+      canvasW: canvas.width,
+      canvasH: canvas.height,
+      focusScreenPoint: renderedStage3D ? stage3d?.getActiveFocusScreenPoint?.() || null : null
+    });
+    frameReport.drewPresenter = true;
+  }
 
-  // Draw SELAMAT stamp & subtitles cleanly on top in aspect-safe logical 540x960 space!
-  ctx.save();
-  ctx.translate(uiOffsetX, uiOffsetY);
-  ctx.scale(uiScale, uiScale);
-  drawSelamatStamp(ctx, scene, tSec);
-  drawUntabiruSubtitles(ctx, scene);
-  ctx.restore();
+  // Optional stamp & manual subtitles (disabled by default in clean_cinematic!)
+  if (visualPolicy.showBannersAndStamps || visualPolicy.showSubtitles) {
+    ctx.save();
+    ctx.translate(uiOffsetX, uiOffsetY);
+    ctx.scale(uiScale, uiScale);
+    if (visualPolicy.showBannersAndStamps) {
+      drawSelamatStamp(ctx, scene, tSec);
+    }
+    if (visualPolicy.showSubtitles) {
+      drawUntabiruSubtitles(ctx, scene);
+      frameReport.drewSubtitles = true;
+    }
+    ctx.restore();
+  }
 
-  // Unified Sprint 3 Scene Transition Overlay (works across 9:16, 1:1 & 16:9 in preview & MP4 export!)
+  // Restrained cinematic scene transition (cut / subtle fade_black in clean_cinematic!)
   drawSceneTransitionEffect(ctx, {
     canvasW: canvas.width,
     canvasH: canvas.height,
-    transitionStyle: scene.transitionStyle || "cut",
+    transitionStyle: resolvedTransition.transitionStyle,
     sceneElapsedSec,
-    transitionDurationSec: Number.isFinite(Number(scene.transitionDurationSec)) ? Number(scene.transitionDurationSec) : 0.24,
+    transitionDurationSec: resolvedTransition.transitionDurationSec,
     sceneIndex
   });
+
+  // Single, subtle, static official MaouEdu watermark (bottom-right safe margin, ZERO duplication!)
+  if (visualPolicy.showWatermark) {
+    frameReport.watermarkMeta = drawMaouEduWatermark(ctx, canvas.width, canvas.height);
+    frameReport.watermarkCount = frameReport.watermarkMeta ? 1 : 0;
+  }
+  lastRenderedFramePolicyReport = frameReport;
+  if (activeCleanExportTracker) recordCleanExportFrame(activeCleanExportTracker, frameReport);
+  return frameReport;
 }
 
 let isOfflineExporting = false;
@@ -4893,6 +5000,14 @@ async function exportFullVideo() {
       }
     }
     let mp4Result = { ok: false, fallbackRequired: true };
+    const activeExportPreset = getSelectedExportStylePreset();
+    const exportPolicySnapshot = resolveExportVisualPolicy({
+      presetId: activeExportPreset,
+      manualShowPresenter: Boolean(presenterController.getConfig().mode !== "without_presenter" || toggleMcOverlay?.checked),
+      manualShowSubtitles: Boolean(toggleYellowSubtitles?.checked)
+    });
+    activeCleanExportTracker = createCleanExportTelemetryTracker(exportPolicySnapshot);
+    let cleanExportValidation = null;
     try {
       if (activeMode === "anime_mappa" && animeMappaEngine && targetW && targetH) {
         animeMappaEngine.resize(targetW, targetH);
@@ -4944,10 +5059,12 @@ async function exportFullVideo() {
           exportProgressText.textContent = msg;
         }
       });
+      cleanExportValidation = validateCleanExportTelemetry(activeCleanExportTracker);
     } catch (encErr) {
       console.warn("WebCodecs MP4 encoder fallback to MediaRecorder:", encErr);
       mp4Result = { ok: false, fallbackRequired: true };
     } finally {
+      activeCleanExportTracker = null;
       if (animeMappaEngine) animeMappaEngine.resize(prevAnimeW, prevAnimeH);
       isOfflineExporting = false;
     }
@@ -4957,19 +5074,21 @@ async function exportFullVideo() {
       const a = document.createElement("a");
       a.href = url;
       const modeSlug = activeMode === "anime_mappa" ? "anime_mappa_2d" : "edukasi_3d";
-      a.download = `${safeName}_${modeSlug}_${mp4Result.width}x${mp4Result.height}.mp4`;
+      a.download = `${safeName}_${modeSlug}_${activeExportPreset}_${mp4Result.width}x${mp4Result.height}.mp4`;
       a.click();
       exportProgressFill.style.width = "100%";
-      exportProgressText.textContent = `✅ Video MP4 HD selesai (${mp4Result.frames} frame • ${mp4Result.width}×${mp4Result.height} • ${mp4Result.aspectRatio || "HD"} • Peak Audio ${mp4Result.maxAudioPeak ?? "-"})!`;
+      exportProgressText.textContent = `✅ Video MP4 HD selesai (${activeExportPreset} • ${mp4Result.frames} frame • ${mp4Result.width}×${mp4Result.height} • ${mp4Result.aspectRatio || "HD"} • Peak Audio ${mp4Result.maxAudioPeak ?? "-"})!`;
       if (!promptWorkflow.isRunning) {
         promptWorkflow.completeStage(
           "export",
-          `MP4 HD didownload (${mp4Result.width}×${mp4Result.height} • ${mp4Result.frames} frame)`,
+          `MP4 HD didownload (${activeExportPreset} • ${mp4Result.width}×${mp4Result.height} • ${mp4Result.frames} frame)`,
           "MP4 Siap"
         );
       }
       return {
         downloaded: true,
+        exportStylePreset: activeExportPreset,
+        cleanExportValidation,
         width: mp4Result.width,
         height: mp4Result.height,
         aspectRatio: mp4Result.aspectRatio,
@@ -5127,6 +5246,36 @@ async function initStudio() {
         localStorage.setItem("maou_comfy_url", serverConfig.gpuWorker.tunnelUrl);
       }
       renderGpuWorkerHud(gpuWorkerState);
+    }
+
+    if (exportStylePresetSelect) {
+      const savedPreset = normalizeExportStylePreset(localStorage.getItem("maou_export_style_preset") || DEFAULT_EXPORT_STYLE_PRESET);
+      exportStylePresetSelect.value = savedPreset;
+      const syncPresetHint = (pId) => {
+        const hintEl = document.getElementById("exportStylePresetHint");
+        if (!hintEl) return;
+        hintEl.innerHTML =
+          pId === "clean_cinematic"
+            ? "Default bersih: tanpa popup, kartu info, label dekoratif, presenter, atau subtitle otomatis — hanya watermark statis <strong>MaouEdu</strong> di kanan bawah."
+            : "Mode editorial aktif: menampilkan header atas, kartu Hook/VS, info pills, meter sains, stamp &amp; subtitle opsional.";
+      };
+      syncPresetHint(savedPreset);
+      exportStylePresetSelect.addEventListener("change", () => {
+        const nextPreset = normalizeExportStylePreset(exportStylePresetSelect.value);
+        localStorage.setItem("maou_export_style_preset", nextPreset);
+        syncPresetHint(nextPreset);
+        if (nextPreset === "clean_cinematic") {
+          if (toggleYellowSubtitles) toggleYellowSubtitles.checked = false;
+          if (toggleMcOverlay) toggleMcOverlay.checked = false;
+          presenterController.setConfig({ mode: "without_presenter", showFocusPointer: false });
+          presenterUI?.syncActiveScene?.();
+        }
+        if (currentScript?.scenes?.length) {
+          currentScript.exportStylePreset = nextPreset;
+          renderCompositeFrame({ sceneIndex: activeSceneIndex });
+          projectManagerUI?.scheduleAutoDraftSave?.();
+        }
+      });
     }
 
     const autoLoraCb = document.getElementById("toggleAutoComfyLora");

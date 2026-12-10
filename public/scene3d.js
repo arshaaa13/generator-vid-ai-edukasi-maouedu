@@ -4666,7 +4666,8 @@ export class Maou3DStage {
   // ============================================================================
   // 6. PER-FRAME 60 FPS TIMELINE + ORGANIC CAMERA + EXPRESSIVE WORKER & PBR
   // ============================================================================
-  renderFrame(sceneData, topicText, tSec, sceneElapsedSec = 1.0, voiceEnergy = 0, sceneDurationSec = 4.6, visemeState = null) {
+  renderFrame(sceneData, topicText, tSec, sceneElapsedSec = 1.0, voiceEnergy = 0, sceneDurationSec = 4.6, visemeState = null, renderOpts = null) {
+    const cleanCinematic = Boolean(renderOpts?.cleanCinematic ?? this.cleanCinematicMode ?? false);
     const visual = sceneData?.visual || {};
     const phase = sceneData?.phase || "HOOK";
     const sceneNum = sceneData?.sceneNumber || 1;
@@ -4812,21 +4813,30 @@ export class Maou3DStage {
     const camDyn = Math.max(0.8, Math.min(2.2, Number(u3d.cameraDynamicLevel) || 1.0));
     const motionMul = Math.max(0.8, Math.min(2.2, Number(u3d.motionIntensity) || 1.0));
     const workerEnergy = Math.max(0.8, Math.min(2.0, Number(u3d.workerIdleEnergy) || 1.0));
-    const shot = visual.stage3d?.cameraShot || sceneData?.animationPlan?.cameraDirection?.shotType || "wide_establishing";
+    const rawShot = visual.stage3d?.cameraShot || sceneData?.animationPlan?.cameraDirection?.shotType || "wide_establishing";
+    const shot =
+      cleanCinematic && rawShot === "disaster_shake"
+        ? "medium_shot"
+        : cleanCinematic && rawShot === "low_angle_hazard"
+          ? "side_inspection"
+          : rawShot;
     const envType = visual.stage3d?.environment || "wood_desk";
     const shakeDecay =
-      (phase === "TAPI" || shot === "low_angle_hazard" || shot === "disaster_shake") && sceneElapsedSec < 0.9
+      !cleanCinematic &&
+      (phase === "TAPI" || shot === "low_angle_hazard" || shot === "disaster_shake") &&
+      sceneElapsedSec < 0.9
         ? Math.pow(1 - sceneElapsedSec / 0.9, 1.4)
         : 0;
     const shakeX = shakeDecay > 0 ? Math.sin(tSec * 52) * 0.085 * camDyn * shakeDecay : 0;
     const shakeY = shakeDecay > 0 ? Math.cos(tSec * 44) * 0.055 * camDyn * shakeDecay : 0;
+    const swayScale = cleanCinematic ? 0.42 : 1.0;
 
     const organicAz =
-      (Math.sin(tSec * 0.67) * 0.022 + Math.sin(tSec * 1.43 + 1.1) * 0.009) * camDyn;
+      (Math.sin(tSec * 0.67) * 0.022 + Math.sin(tSec * 1.43 + 1.1) * 0.009) * camDyn * swayScale;
     const organicElev =
-      (Math.cos(tSec * 0.53 + 0.4) * 0.014 + Math.sin(tSec * 1.19 + 2.2) * 0.006) * camDyn;
-    const organicMicroX = Math.sin(tSec * 0.89 + 0.7) * 0.018 * camDyn;
-    const organicMicroY = Math.cos(tSec * 1.13 + 0.3) * 0.014 * camDyn;
+      (Math.cos(tSec * 0.53 + 0.4) * 0.014 + Math.sin(tSec * 1.19 + 2.2) * 0.006) * camDyn * swayScale;
+    const organicMicroX = Math.sin(tSec * 0.89 + 0.7) * 0.018 * camDyn * swayScale;
+    const organicMicroY = Math.cos(tSec * 1.13 + 0.3) * 0.014 * camDyn * swayScale;
 
     const targetFov =
       shot === "extreme_closeup" ? 36 : shot === "closeup_drama" ? 42 : shot === "medium_shot" ? 46 : 50;
@@ -6754,10 +6764,16 @@ export class Maou3DStage {
         if (sp.floorDisc) sp.floorDisc.scale.setScalar(0.95 + Math.sin(tSec * 4.2) * 0.06);
       }
 
-      // @kapten.arsitek Floating 3D Callout Pin Bob
+      // Floating 3D Callout Pin Bob (hidden in clean_cinematic; physical prop-baked labels stay untouched!)
       if (node.mesh.userData?.calloutPin) {
-        const cp = node.mesh.userData.calloutPin;
-        cp.placard.position.y = cp.baseY + Math.sin(tSec * 2.6 + node.seed) * 0.03;
+        node.mesh.visible = !cleanCinematic;
+        if (!cleanCinematic) {
+          const cp = node.mesh.userData.calloutPin;
+          cp.placard.position.y = cp.baseY + Math.sin(tSec * 2.6 + node.seed) * 0.03;
+        }
+      }
+      if (node.mesh.userData?.vectorArrows) {
+        node.mesh.visible = !cleanCinematic;
       }
 
       if (node.mesh.userData?.spinChild) {
@@ -7071,7 +7087,30 @@ export class Maou3DStage {
       }
     }
 
-    // Animate any curated VT vector_arrows (shared across worlds)
+    // Hide decorative floating 3D callout pins / arrows inside dioramaGroup when clean_cinematic is active
+    // (Physical environment effects like water flow/splashes/ripples, steam, foliage wind & baked prop textures stay active!)
+    let hiddenDecorative3dCount = 0;
+    if (this.dioramaGroup) {
+      this.dioramaGroup.traverse((obj) => {
+        if (obj?.userData?.calloutPin || obj?.userData?.vectorArrows) {
+          if (cleanCinematic) {
+            obj.visible = false;
+            hiddenDecorative3dCount += 1;
+          } else {
+            obj.visible = true;
+          }
+        }
+      });
+    }
+    this.lastCleanCinematicTelemetry = {
+      cleanCinematic,
+      hiddenDecorative3dCount,
+      cameraShakeSuppressed: cleanCinematic,
+      physicalEffectsPreserved: true,
+      resolvedShot: shot
+    };
+
+    // Animate any curated VT vector_arrows (shared across worlds; suppressed when clean_cinematic is active)
     for (const vecGroup of p.curatedVectors || []) {
       const va = vecGroup?.userData?.vectorArrows;
       if (!va || !vecGroup.visible) continue;

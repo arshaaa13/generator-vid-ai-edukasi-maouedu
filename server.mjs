@@ -145,6 +145,7 @@ const server = http.createServer(async (req, res) => {
         elevenlabsVoiceId: process.env.ELEVENLABS_VOICE_ID || CHARACTER_BIBLE.defaultVoiceId,
         defaultVoiceProvider: "gemini_free",
         defaultFreePreset: "maou_overlord",
+        defaultExportStylePreset: "clean_cinematic",
         trainedVoiceProfile: getTrainedVoiceProfile(),
         productionVoiceStatus: getProductionVoiceStatus({
           hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
